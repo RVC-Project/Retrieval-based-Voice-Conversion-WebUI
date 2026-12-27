@@ -1,3 +1,4 @@
+import ast
 import os
 import shutil
 import html
@@ -18,12 +19,12 @@ _offline_cuda_graph = os.environ.get("RVC_OFFLINE_CUDA_GRAPH", "0") == "1"
 os.environ["RVC_CUDA_GRAPH"] = "1" if _offline_cuda_graph else "0"
 
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+os.environ.setdefault("OMP_WAIT_POLICY", "PASSIVE")
 os.environ.setdefault("no_proxy", "localhost, 127.0.0.1, ::1")
 os.environ.setdefault("weight_root", "assets/weights")
 os.environ.setdefault("weight_pymss_root", "assets/pymss_weights")
 os.environ.setdefault("index_root", "logs")
 os.environ.setdefault("outside_index_root", "assets/indices")
-os.environ.setdefault("rmvpe_root", "assets/rmvpe")
 
 now_dir = os.getcwd()
 tmp = os.path.join(now_dir, "TEMP")
@@ -51,6 +52,7 @@ from tools.pymss_webui import (
     stop_pymss_separation as _stop_pymss_separation_core,
 )
 from tools.file_io import read_text
+from train.feature_cache import source_wavs, training_names, uses_pitch_filelist
 from tools.process_utils import kill_process_tree
 from tools.multispeaker import (
     ManifestError,
@@ -150,7 +152,6 @@ runtime_dirs = (
     os.environ["weight_pymss_root"],
     os.environ["index_root"],
     os.environ["outside_index_root"],
-    os.environ["rmvpe_root"],
     os.path.join(now_dir, "assets", "hubert_base"),
     os.path.join(now_dir, "assets", "pretrained"),
     os.path.join(now_dir, "assets", "pretrained_v2"),
@@ -183,7 +184,6 @@ else:
     default_batch_size = 1
 gpus = "-".join(str(i) for i in gpu_indices)
 feature_gpus = "%s-%s" % (gpus, gpus) if gpus else ""
-default_training_f0_method = "rmvpe" if IS_GPU else "pm"
 
 
 class ToolButton(gr.Button, gr.components.FormComponent):
@@ -490,7 +490,7 @@ def button_update(value=None, variant=None, visible=None):
     return update
 
 
-def render_pymss_progress(percent=0, label="等待开始", state="idle"):
+def render_pymss_progress(percent=0, label=None, state="idle"):
     percent = max(0.0, min(100.0, float(percent or 0)))
     colors = {
         "idle": "#64748b",
@@ -500,7 +500,7 @@ def render_pymss_progress(percent=0, label="等待开始", state="idle"):
         "failed": "#b91c1c",
     }
     color = colors.get(state, colors["running"])
-    safe_label = html.escape(str(label or ""))
+    safe_label = html.escape(i18n("等待开始") if label is None else str(label))
     return (
         '<div style="min-height:52px;padding:6px 0;">'
         '<div style="display:flex;justify-content:space-between;gap:12px;'
@@ -526,7 +526,7 @@ def run_pymss_separation(
 ):
     progress_state = {
         "percent": 0.0,
-        "label": "正在准备 PyMSS 分离任务",
+        "label": i18n("正在准备 PyMSS 分离任务"),
         "state": "running",
     }
     busy = False
@@ -545,10 +545,10 @@ def run_pymss_separation(
             progress_state["percent"] = (
                 (file_index - 1 + file_fraction) / file_count * 100
             )
-            progress_state["label"] = "文件 %s/%s · %s · %.0f/%.0f 秒" % (
+            progress_state["label"] = i18n("文件 %s/%s · %s · %.0f/%.0f 秒") % (
                 file_index,
                 file_count,
-                message or "正在处理音频",
+                message or i18n("正在处理音频"),
                 done,
                 total,
             )
@@ -560,14 +560,14 @@ def run_pymss_separation(
         elif event_type == "file":
             progress_state["percent"] = file_index / file_count * 100
             progress_state["label"] = (
-                message.splitlines()[0] if message else "文件处理结束"
+                message.splitlines()[0] if message else i18n("文件处理结束")
             )
             progress_state["state"] = "running" if event.get("ok") else "failed"
         elif event_type == "done":
             successful = int(event.get("successful") or 0)
             failed = int(event.get("failed") or 0)
             progress_state["percent"] = 100.0
-            progress_state["label"] = "分离完成：成功 %s，失败 %s" % (
+            progress_state["label"] = i18n("分离完成：成功 %s，失败 %s") % (
                 successful,
                 failed,
             )
@@ -577,11 +577,11 @@ def run_pymss_separation(
             progress_state["label"] = message
             progress_state["state"] = "running"
         elif event_type == "cancelled":
-            progress_state["label"] = message or "PyMSS 分离任务已停止"
+            progress_state["label"] = message or i18n("PyMSS 分离任务已停止。")
             progress_state["state"] = "stopped"
         elif event_type in {"fatal", "busy"}:
             progress_state["label"] = (
-                message.splitlines()[0] if message else "PyMSS 分离任务失败"
+                message.splitlines()[0] if message else i18n("PyMSS 分离任务失败")
             )
             progress_state["state"] = "failed"
             busy = event_type == "busy"
@@ -613,9 +613,9 @@ def run_pymss_separation(
                 stop_button,
             )
     except Exception:
-        last_info = "失败\n%s" % traceback.format_exc()
+        last_info = "%s\n%s" % (i18n("失败"), traceback.format_exc())
         progress_state.update(
-            {"label": "PyMSS 分离任务失败", "state": "failed"}
+            {"label": i18n("PyMSS 分离任务失败"), "state": "failed"}
         )
         logger.exception("PyMSS WebUI task failed")
 
@@ -630,7 +630,7 @@ def run_pymss_separation(
 def stop_pymss_webui():
     return (
         _stop_pymss_separation_core(),
-        render_pymss_progress(0, "PyMSS 分离任务已停止", "stopped"),
+        render_pymss_progress(0, i18n("PyMSS 分离任务已停止。"), "stopped"),
         button_update(visible=True),
         button_update(visible=False),
     )
@@ -685,7 +685,7 @@ def artifact_names(directory, suffix):
     if not os.path.isdir(directory):
         return set()
     return {
-        name.split(".")[0]
+        name[:-len(suffix)]
         for name in os.listdir(directory)
         if name.lower().endswith(suffix)
     }
@@ -694,7 +694,7 @@ def artifact_names(directory, suffix):
 def validate_preprocess_outputs(exp_dir):
     exp_path = os.path.join(now_dir, "logs", exp_dir)
     gt_names = artifact_names(os.path.join(exp_path, "0_gt_wavs"), ".wav")
-    wav16_names = artifact_names(os.path.join(exp_path, "1_16k_wavs"), ".wav")
+    wav16_names = {path.stem for path in source_wavs(exp_path)}
     if not gt_names:
         raise RuntimeError(i18n("数据切分没有生成有效训练音频，请检查训练集和数据切分日志"))
     if not wav16_names:
@@ -703,20 +703,11 @@ def validate_preprocess_outputs(exp_dir):
         raise RuntimeError(i18n("数据切分输出文件不匹配，已停止后续特征提取和训练"))
 
 
-def validate_feature_outputs(exp_dir, version, if_f0):
+def validate_feature_outputs(exp_dir, version):
     exp_path = os.path.join(now_dir, "logs", exp_dir)
-    wav16_names = artifact_names(os.path.join(exp_path, "1_16k_wavs"), ".wav")
-    feature_name = "3_feature256" if version == "v1" else "3_feature768"
-    feature_names = artifact_names(os.path.join(exp_path, feature_name), ".npy")
-    matched = wav16_names & feature_names
-    if not feature_names or not matched:
-        raise RuntimeError(i18n("HuBERT特征提取没有生成有效结果，已停止训练"))
-    if if_f0:
-        f0_names = artifact_names(os.path.join(exp_path, "2a_f0"), ".npy")
-        f0nsf_names = artifact_names(os.path.join(exp_path, "2b-f0nsf"), ".npy")
-        matched &= f0_names & f0nsf_names
-        if not f0_names or not f0nsf_names or not matched:
-            raise RuntimeError(i18n("F0提取没有生成有效结果，已停止训练"))
+    matched = set(training_names(exp_path, version))
+    if not matched:
+        raise RuntimeError(i18n('没有可用于训练的有效音频，请先完成数据切分和特征提取'))
     return matched
 
 
@@ -777,8 +768,10 @@ def train_task_stopped(state):
 
 
 def start_train_process(state, cmd):
-    kwargs = {"shell": True, "cwd": now_dir}
-    if "train/train.py" in cmd.replace("\\", "/"):
+    # Pass each path as a separate argument, including trailing Windows backslashes.
+    cmd = [str(value) for value in cmd]
+    kwargs = {"shell": False, "cwd": now_dir}
+    if cmd[1:3] == ['-m', 'train.train']:
         training_env = os.environ.copy()
         training_env["RVC_CUDA_GRAPH"] = "0"
         kwargs["env"] = training_env
@@ -786,7 +779,7 @@ def start_train_process(state, cmd):
         kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
     else:
         kwargs["start_new_session"] = True
-    logger.info("%s: %s", i18n("执行命令"), cmd)
+    logger.info("%s: %s", i18n("执行命令"), subprocess.list2cmdline(cmd))
     process = Popen(cmd, **kwargs)
     with TRAIN_TASK_LOCK:
         state["processes"].append(process)
@@ -853,28 +846,22 @@ def run_preprocess_dataset(
     trainset_dir, exp_dir, sr, n_p, state, format_output=True, training_mode=None
 ):
     sr = sr_dict[sr]
+    trainset_dir = str(trainset_dir or '').strip().strip('"')
     os.makedirs("%s/logs/%s" % (now_dir, exp_dir), exist_ok=True)
     if is_multispeaker_mode(training_mode):
         prepare_multispeaker_manifest(trainset_dir, exp_dir)
     log_path = "%s/logs/%s/preprocess.log" % (now_dir, exp_dir)
     with open(log_path, "w", encoding="utf8"):
         pass
-    manifest_arg = (
-        ' "%s/logs/%s/multispeaker_manifest.json"' % (now_dir, exp_dir)
-        if is_multispeaker_mode(training_mode)
-        else ""
-    )
-    cmd = '"%s" train/preprocess.py "%s" %s %s "%s/logs/%s" %s %.1f%s' % (
-        config.python_cmd,
-        trainset_dir,
-        sr,
-        n_p,
-        now_dir,
-        exp_dir,
-        config.noparallel,
-        config.preprocess_per,
-        manifest_arg,
-    )
+    folder = os.path.dirname(log_path)
+    cmd = [config.python_cmd, '-m', 'train.preprocess', '--sr', sr,
+           '--workers', max(1, int(n_p)), '--exp-dir', folder, '--seconds', config.preprocess_per]
+    if is_multispeaker_mode(training_mode):
+        cmd.extend(['--manifest', os.path.join(folder, 'multispeaker_manifest.json')])
+    else:
+        cmd.extend(['--input', trainset_dir])
+    if config.noparallel:
+        cmd.append('--noparallel')
     extract_start_time = time.time()
     requested_workers = max(int(n_p), 1)
     actual_workers = 1 if config.noparallel else requested_workers
@@ -940,109 +927,55 @@ def stop_preprocess_dataset():
     return stop_train_task("数据切分")
 
 
-# but2.click(extract_f0,[gpus6,np7,f0method8,if_f0_3,trainset_dir4],[info2])
 def run_extract_f0_feature(
     gpus,
-    n_p,
-    f0method,
-    if_f0,
     exp_dir,
     version19,
-    gpus_rmvpe,
     state,
     format_output=True,
+    force=False,
 ):
-    if f0method not in ("pm", "rmvpe"):
-        raise ValueError(i18n("仅支持pm和rmvpe音高提取算法"))
     log_path = "%s/logs/%s/extract_f0_feature.log" % (now_dir, exp_dir)
     os.makedirs("%s/logs/%s" % (now_dir, exp_dir), exist_ok=True)
     validate_preprocess_outputs(exp_dir)
     with open(log_path, "w", encoding="utf8"):
         pass
 
-    if if_f0:
-        processes = []
-        rmvpe_devices = [gpu for gpu in gpus_rmvpe.split("-") if gpu != ""]
-        if f0method == "pm" or (
-            f0method == "rmvpe" and not rmvpe_devices and not config.dml
-        ):
-            cmd = (
-                '"%s" train/dataset/extract_f0.py cpu "%s/logs/%s" %s %s'
-                % (config.python_cmd, now_dir, exp_dir, n_p, f0method)
-            )
-            processes.append(start_train_process(state, cmd))
-        elif rmvpe_devices:
-            count = len(rmvpe_devices)
-            for index, gpu in enumerate(rmvpe_devices):
-                cmd = (
-                    '"%s" train/dataset/extract_f0.py cuda %s %s %s "%s/logs/%s" %s'
-                    % (
-                        config.python_cmd,
-                        count,
-                        index,
-                        gpu,
-                        now_dir,
-                        exp_dir,
-                        config.is_half,
-                    )
-                )
-                processes.append(start_train_process(state, cmd))
-        else:
-            cmd = (
-                '"%s" train/dataset/extract_f0.py dml "%s/logs/%s"'
-                % (config.python_cmd, now_dir, exp_dir)
-            )
-            processes.append(start_train_process(state, cmd))
-        yield from wait_train_processes(
-            state, processes, log_path, "F0提取", format_output
-        )
-        if train_task_stopped(state):
-            return
-
-        with open(log_path, "w", encoding="utf8"):
-            pass
+    options = ["--exp-dir", os.path.dirname(log_path)]
+    if force:
+        options.append("--force")
+    cmd = [config.python_cmd, "-m", "train.dataset.extract_f0", *options]
+    process = start_train_process(state, cmd)
+    yield from wait_train_processes(state, [process], log_path, "F0提取", format_output)
+    if train_task_stopped(state):
+        return
 
     feature_gpus = [gpu for gpu in gpus.split("-") if gpu != ""]
     processes = []
-    if feature_gpus:
-        count = len(feature_gpus)
-        for index, gpu in enumerate(feature_gpus):
-            cmd = (
-                '"%s" train/dataset/extract_hubert_feature.py %s %s %s %s "%s/logs/%s" %s %s'
-                % (
-                    config.python_cmd,
-                    config.device,
-                    count,
-                    index,
-                    gpu,
-                    now_dir,
-                    exp_dir,
-                    version19,
-                    config.is_half,
-                )
-            )
-            processes.append(start_train_process(state, cmd))
-    else:
-        cmd = (
-            '"%s" train/dataset/extract_hubert_feature.py %s 1 0 "%s/logs/%s" %s %s'
-            % (
-                config.python_cmd,
-                config.device,
-                now_dir,
-                exp_dir,
-                version19,
-                config.is_half,
-            )
-        )
+    for index, gpu in enumerate(feature_gpus or [None]):
+        cmd = [
+            config.python_cmd,
+            "-m",
+            "train.dataset.extract_hubert_feature",
+            *options,
+            "--device",
+            config.device,
+            "--version",
+            version19,
+            "--half",
+            config.is_half,
+        ]
+        if gpu is not None:
+            cmd.extend(["--parts", len(feature_gpus), "--part", index, "--gpu", gpu])
         processes.append(start_train_process(state, cmd))
     yield from wait_train_processes(
         state, processes, log_path, "HuBERT特征", format_output
     )
     if not train_task_stopped(state):
-        validate_feature_outputs(exp_dir, version19, if_f0)
+        validate_feature_outputs(exp_dir, version19)
 
 
-def extract_f0_feature(gpus, n_p, f0method, if_f0, exp_dir, version19, gpus_rmvpe):
+def extract_f0_feature(gpus, exp_dir, version19, force=False):
     action, state = begin_train_task("特征提取")
     if action == "busy":
         yield (
@@ -1063,7 +996,7 @@ def extract_f0_feature(gpus, n_p, f0method, if_f0, exp_dir, version19, gpus_rmvp
             button_update(visible=True),
         )
         for info in run_extract_f0_feature(
-            gpus, n_p, f0method, if_f0, exp_dir, version19, gpus_rmvpe, state
+            gpus, exp_dir, version19, state, force=force
         ):
             yield info, button_update(visible=False), button_update(visible=True)
         if train_task_stopped(state):
@@ -1080,7 +1013,9 @@ def extract_f0_feature(gpus, n_p, f0method, if_f0, exp_dir, version19, gpus_rmvp
 def stop_extract_f0_feature():
     return stop_train_task("特征提取")
 
-def get_pretrained_models(path_str, f0_str, sr2):
+
+def get_pretrained_models(path_str, sr2):
+    f0_str = "f0"
     if_pretrained_generator_exist = os.access(
         "assets/pretrained%s/%sG%s.pth" % (path_str, f0_str, sr2), os.F_OK
     )
@@ -1115,13 +1050,12 @@ def get_pretrained_models(path_str, f0_str, sr2):
     )
 
 
-def change_sr2(sr2, if_f0_3, version19):
+def change_sr2(sr2, version19):
     path_str = "" if version19 == "v1" else "_v2"
-    f0_str = "f0" if if_f0_3 else ""
-    return get_pretrained_models(path_str, f0_str, sr2)
+    return get_pretrained_models(path_str, sr2)
 
 
-def change_version19(sr2, if_f0_3, version19):
+def change_version19(sr2, version19):
     path_str = "" if version19 == "v1" else "_v2"
     if sr2 == "32k" and version19 == "v1":
         sr2 = "40k"
@@ -1130,27 +1064,15 @@ def change_version19(sr2, if_f0_3, version19):
         if version19 == "v1"
         else {"choices": ["40k", "48k", "32k"], "__type__": "update", "value": sr2}
     )
-    f0_str = "f0" if if_f0_3 else ""
     return (
-        *get_pretrained_models(path_str, f0_str, sr2),
+        *get_pretrained_models(path_str, sr2),
         to_return_sr2,
     )
 
 
-def change_f0(if_f0_3, sr2, version19):  # f0method8,pretrained_G14,pretrained_D15
-    path_str = "" if version19 == "v1" else "_v2"
-    return (
-        {"visible": if_f0_3, "__type__": "update"},
-        {"visible": bool(if_f0_3) and F0GPUVisible, "__type__": "update"},
-        *get_pretrained_models(path_str, "f0" if if_f0_3 == True else "", sr2),
-    )
-
-
-# but3.click(click_train,[exp_dir1,sr2,if_f0_3,save_epoch10,total_epoch11,batch_size12,if_save_latest13,pretrained_G14,pretrained_D15,gpus16])
 def run_train_model(
     exp_dir1,
     sr2,
-    if_f0_3,
     spk_id5,
     save_epoch10,
     total_epoch11,
@@ -1175,19 +1097,9 @@ def run_train_model(
         if version19 == "v1"
         else "%s/3_feature768" % (exp_dir)
     )
-    if if_f0_3:
-        f0_dir = "%s/2a_f0" % (exp_dir)
-        f0nsf_dir = "%s/2b-f0nsf" % (exp_dir)
-        names = (
-            set([name.split(".")[0] for name in os.listdir(gt_wavs_dir)])
-            & set([name.split(".")[0] for name in os.listdir(feature_dir)])
-            & set([name.split(".")[0] for name in os.listdir(f0_dir)])
-            & set([name.split(".")[0] for name in os.listdir(f0nsf_dir)])
-        )
-    else:
-        names = set([name.split(".")[0] for name in os.listdir(gt_wavs_dir)]) & set(
-            [name.split(".")[0] for name in os.listdir(feature_dir)]
-        )
+    f0_dir = "%s/2a_f0" % (exp_dir)
+    f0nsf_dir = "%s/2b-f0nsf" % (exp_dir)
+    names = validate_feature_outputs(exp_dir1, version19)
     multi = is_multispeaker_mode(training_mode)
     manifest = load_experiment_manifest(exp_dir) if multi else None
     manifest_by_key = (
@@ -1211,32 +1123,20 @@ def run_train_model(
             speaker_name = entry["speaker_name"]
             active_speaker_names[speaker_id] = speaker_name
         repeat = entry["repeat"] if entry else 1
-        if if_f0_3:
-            line = (
-                "%s/%s.wav|%s/%s.npy|%s/%s.wav.npy|%s/%s.wav.npy|%s"
-                % (
-                    gt_wavs_dir.replace("\\", "\\\\"),
-                    name,
-                    feature_dir.replace("\\", "\\\\"),
-                    name,
-                    f0_dir.replace("\\", "\\\\"),
-                    name,
-                    f0nsf_dir.replace("\\", "\\\\"),
-                    name,
-                    speaker_id,
-                )
+        line = (
+            "%s/%s.wav|%s/%s.npy|%s/%s.wav.npy|%s/%s.wav.npy|%s"
+            % (
+                gt_wavs_dir.replace("\\", "\\\\"),
+                name,
+                feature_dir.replace("\\", "\\\\"),
+                name,
+                f0_dir.replace("\\", "\\\\"),
+                name,
+                f0nsf_dir.replace("\\", "\\\\"),
+                name,
+                speaker_id,
             )
-        else:
-            line = (
-                "%s/%s.wav|%s/%s.npy|%s"
-                % (
-                    gt_wavs_dir.replace("\\", "\\\\"),
-                    name,
-                    feature_dir.replace("\\", "\\\\"),
-                    name,
-                    speaker_id,
-                )
-            )
+        )
         if multi:
             line = "%s|%s" % (line, speaker_name)
         opt.extend([line] * repeat)
@@ -1246,34 +1146,21 @@ def run_train_model(
         if multi
         else [int(spk_id5)]
     )
-    if if_f0_3:
-        for speaker_id in mute_speaker_ids:
-            for _ in range(2):
-                line = (
-                    "%s/logs/mute/0_gt_wavs/mute%s.wav|%s/logs/mute/3_feature%s/mute.npy|%s/logs/mute/2a_f0/mute.wav.npy|%s/logs/mute/2b-f0nsf/mute.wav.npy|%s|%s"
-                    % (now_dir, sr2, now_dir, fea_dim, now_dir, now_dir, speaker_id, active_speaker_names[speaker_id])
-                    if multi
-                    else "%s/logs/mute/0_gt_wavs/mute%s.wav|%s/logs/mute/3_feature%s/mute.npy|%s/logs/mute/2a_f0/mute.wav.npy|%s/logs/mute/2b-f0nsf/mute.wav.npy|%s"
-                    % (now_dir, sr2, now_dir, fea_dim, now_dir, now_dir, speaker_id)
-                )
-                opt.append(line)
-    else:
-        for speaker_id in mute_speaker_ids:
-            for _ in range(2):
-                line = (
-                    "%s/logs/mute/0_gt_wavs/mute%s.wav|%s/logs/mute/3_feature%s/mute.npy|%s|%s"
-                    % (now_dir, sr2, now_dir, fea_dim, speaker_id, active_speaker_names[speaker_id])
-                    if multi
-                    else "%s/logs/mute/0_gt_wavs/mute%s.wav|%s/logs/mute/3_feature%s/mute.npy|%s"
-                    % (now_dir, sr2, now_dir, fea_dim, speaker_id)
-                )
-                opt.append(line)
+    for speaker_id in mute_speaker_ids:
+        for _ in range(2):
+            line = (
+                "%s/logs/mute/0_gt_wavs/mute%s.wav|%s/logs/mute/3_feature%s/mute.npy|%s/logs/mute/2a_f0/mute.wav.npy|%s/logs/mute/2b-f0nsf/mute.wav.npy|%s|%s"
+                % (now_dir, sr2, now_dir, fea_dim, now_dir, now_dir, speaker_id, active_speaker_names[speaker_id])
+                if multi
+                else "%s/logs/mute/0_gt_wavs/mute%s.wav|%s/logs/mute/3_feature%s/mute.npy|%s/logs/mute/2a_f0/mute.wav.npy|%s/logs/mute/2b-f0nsf/mute.wav.npy|%s"
+                % (now_dir, sr2, now_dir, fea_dim, now_dir, now_dir, speaker_id)
+            )
+            opt.append(line)
     shuffle(opt)
     with open("%s/filelist.txt" % exp_dir, "w", encoding="utf8") as f:
         f.write("\n".join(opt))
     logger.debug(i18n("训练文件列表写入完成"))
     # 生成config#无需生成config
-    # cmd = python_cmd + " train_nsf_sim_cache_sid_load_pretrain.py -e mi-test -sr 40k -f0 1 -bs 4 -g 0 -te 10 -se 5 -pg pretrained/f0G40k.pth -pd pretrained/f0D40k.pth -l 1 -c 0"
     logger.info(i18n("使用显卡：%s"), str(gpus16))
     if pretrained_G14 == "":
         logger.info(i18n("未使用生成器预训练模型"))
@@ -1305,46 +1192,18 @@ def run_train_model(
             sort_keys=True,
         )
         f.write("\n")
+    cmd = [config.python_cmd, '-m', 'train.train', '-e', exp_dir1,
+           '-sr', sr2, '-bs', int(batch_size12),
+           '-te', int(total_epoch11), '-se', int(save_epoch10),
+           '-l', int(if_save_latest13 == i18n('是')),
+           '-c', int(if_cache_gpu17 == i18n('是')),
+           '-sw', int(if_save_every_weights18 == i18n('是')), '-v', version19]
     if gpus16:
-        cmd = (
-            '"%s" train/train.py -e "%s" -sr %s -f0 %s -bs %s -g %s -te %s -se %s %s %s -l %s -c %s -sw %s -v %s'
-            % (
-                config.python_cmd,
-                exp_dir1,
-                sr2,
-                1 if if_f0_3 else 0,
-                batch_size12,
-                gpus16,
-                total_epoch11,
-                save_epoch10,
-                "-pg %s" % pretrained_G14 if pretrained_G14 != "" else "",
-                "-pd %s" % pretrained_D15 if pretrained_D15 != "" else "",
-                1 if if_save_latest13 == i18n("是") else 0,
-                1 if if_cache_gpu17 == i18n("是") else 0,
-                1 if if_save_every_weights18 == i18n("是") else 0,
-                version19,
-            )
-        )
-    else:
-        cmd = (
-            '"%s" train/train.py -e "%s" -sr %s -f0 %s -bs %s -te %s -se %s %s %s -l %s -c %s -sw %s -v %s'
-            % (
-                config.python_cmd,
-                exp_dir1,
-                sr2,
-                1 if if_f0_3 else 0,
-                batch_size12,
-                total_epoch11,
-                save_epoch10,
-                "-pg %s" % pretrained_G14 if pretrained_G14 != "" else "",
-                "-pd %s" % pretrained_D15 if pretrained_D15 != "" else "",
-                1 if if_save_latest13 == i18n("是") else 0,
-                1 if if_cache_gpu17 == i18n("是") else 0,
-                1 if if_save_every_weights18 == i18n("是") else 0,
-                version19,
-            )
-        )
-    logger.info("%s: %s", i18n("执行命令"), cmd)
+        cmd.extend(['-g', gpus16])
+    if pretrained_G14:
+        cmd.extend(['-pg', pretrained_G14.strip().strip('"')])
+    if pretrained_D15:
+        cmd.extend(['-pd', pretrained_D15.strip().strip('"')])
     process = start_train_process(state, cmd)
     yield from wait_train_processes(
         state,
@@ -1356,10 +1215,17 @@ def run_train_model(
     )
 
 
+def legacy_training_message(exp_name):
+    # WebUI writes an NSF filelist. Leave old non-NSF experiments intact for
+    # CLI resume, including when one-click training would replace the slices.
+    filelist = pathlib.Path(now_dir, "logs", exp_name or "", "filelist.txt")
+    if filelist.is_file() and not uses_pitch_filelist(filelist):
+        return i18n("该实验未使用音高引导。请换新实验名，或用命令行继续原实验。")
+
+
 def click_train(
     exp_dir1,
     sr2,
-    if_f0_3,
     spk_id5,
     save_epoch10,
     total_epoch11,
@@ -1374,6 +1240,10 @@ def click_train(
     training_mode=None,
 ):
     known_models = tuple(weight_names())
+    message = legacy_training_message(exp_dir1)
+    if message:
+        yield message, button_update(), button_update(), button_update()
+        return
     action, state = begin_train_task("模型训练")
     if action == "busy":
         yield (
@@ -1398,7 +1268,6 @@ def click_train(
         for info in run_train_model(
             exp_dir1,
             sr2,
-            if_f0_3,
             spk_id5,
             save_epoch10,
             total_epoch11,
@@ -1457,17 +1326,9 @@ def run_train_index(
         if training_mode
         else "auto"
     )
-    cmd = (
-        '"%s" train/train_index.py "%s" %s "%s" %s %s'
-        % (
-            config.python_cmd,
-            exp_dir1,
-            version19,
-            outside_index_root,
-            config.n_cpu,
-            index_mode,
-        )
-    )
+    cmd = [config.python_cmd, '-m', 'train.train_index', '--experiment', exp_dir1,
+           '--version', version19, '--output', outside_index_root,
+           '--workers', config.n_cpu, '--mode', index_mode]
     process = start_train_process(state, cmd)
     yield from wait_train_processes(
         state, [process], log_path, "索引训练", format_output
@@ -1510,15 +1371,12 @@ def train_index(exp_dir1, version19, training_mode=None):
 def stop_train_index():
     return stop_train_task("索引训练")
 
-# but5.click(train1key, [exp_dir1, sr2, if_f0_3, trainset_dir4, spk_id5, gpus6, np7, f0method8, save_epoch10, total_epoch11, batch_size12, if_save_latest13, pretrained_G14, pretrained_D15, gpus16, if_cache_gpu17], info3)
 def train1key(
     exp_dir1,
     sr2,
-    if_f0_3,
     trainset_dir4,
     spk_id5,
     np7,
-    f0method8,
     save_epoch10,
     total_epoch11,
     batch_size12,
@@ -1529,10 +1387,15 @@ def train1key(
     if_cache_gpu17,
     if_save_every_weights18,
     version19,
-    gpus_rmvpe,
     training_mode=None,
+    force=False,
+    hubert_gpus=None,
 ):
     known_models = tuple(weight_names())
+    message = legacy_training_message(exp_dir1)
+    if message:
+        yield message, button_update(), button_update(), button_update()
+        return
     action, state = begin_train_task("一键训练")
     if action == "busy":
         yield (
@@ -1596,15 +1459,12 @@ def train1key(
                 button_update(),
             )
             for info in run_extract_f0_feature(
-                gpus16,
-                np7,
-                f0method8,
-                if_f0_3,
+                gpus16 if hubert_gpus is None else hubert_gpus,
                 exp_dir1,
                 version19,
-                gpus_rmvpe,
                 state,
                 False,
+                force=force,
             ):
                 yield (
                     format_workflow_status(step, info, completed_steps),
@@ -1627,7 +1487,6 @@ def train1key(
             for info in run_train_model(
                 exp_dir1,
                 sr2,
-                if_f0_3,
                 spk_id5,
                 save_epoch10,
                 total_epoch11,
@@ -1711,28 +1570,20 @@ def train1key(
 def stop_train1key():
     return stop_train_task("一键训练")
 
-#                    ckpt_path2.change(change_info_,[ckpt_path2],[sr__,if_f0__])
+
 def change_info_(ckpt_path):
-    if not os.path.exists(ckpt_path.replace(os.path.basename(ckpt_path), "train.log")):
-        return {"__type__": "update"}, {"__type__": "update"}, {"__type__": "update"}
-    try:
-        info = eval(
-            read_text(
-                ckpt_path.replace(os.path.basename(ckpt_path), "train.log")
-            )
-            .strip("\n")
-            .split("\n")[0]
-            .split("\t")[-1]
-        )
-        sr, f0 = info["sample_rate"], info["if_f0"]
-        version = "v2" if ("version" in info and info["version"] == "v2") else "v1"
-        return sr, str(f0), version
-    except Exception:
-        traceback.print_exc()
-        return {"__type__": "update"}, {"__type__": "update"}, {"__type__": "update"}
+    log = pathlib.Path(ckpt_path or "").parent / "train.log"
+    if ckpt_path and log.is_file():
+        # Device information may precede the hyperparameters in current logs.
+        for line in reversed(read_text(log).splitlines()):
+            if "sample_rate" in line:
+                try:
+                    info = ast.literal_eval(line.rsplit("\t", 1)[-1])
+                    return info["sample_rate"], info.get("version", "v1")
+                except (KeyError, TypeError, SyntaxError, ValueError):
+                    continue
+    return {"__type__": "update"}, {"__type__": "update"}
 
-
-F0GPUVisible = IS_GPU
 
 TRAINING_INFO_CSS = """
 #training-info-step2b textarea,
@@ -1818,14 +1669,6 @@ TRAINING_INFO_CSS = """
 """
 
 
-def change_f0_method(f0method8):
-    if f0method8 == "rmvpe":
-        visible = F0GPUVisible
-    else:
-        visible = False
-    return {"visible": visible, "__type__": "update"}
-
-
 with gr.Blocks(title="RVC WebUI", css=TRAINING_INFO_CSS) as app:
     gr.Markdown("## RVC WebUI")
     gr.Markdown(
@@ -1861,23 +1704,20 @@ with gr.Blocks(title="RVC WebUI", css=TRAINING_INFO_CSS) as app:
                 clean_button.click(
                     fn=clean, inputs=[], outputs=[sid0], api_name="infer_clean"
                 )
+            low_vram = gr.Checkbox(
+                label=i18n('低显存模式（单次和批量推理，使用短分段）'),
+                value=False,
+                visible=False,
+                interactive=False,
+            )
             with gr.TabItem(i18n("单次推理")):
                 with gr.Group():
                     with gr.Row():
                         with gr.Column():
-                            with gr.Row(equal_height=True):
-                                with gr.Column(scale=1, min_width=120):
-                                    vc_transform0 = gr.Number(
-                                        label=i18n("变调(整数, 半音数量, 升八度12降八度-12)"),
-                                        value=0,
-                                    )
-                                with gr.Column(scale=2, min_width=200):
-                                    f0method0 = gr.Radio(
-                                        label=i18n("选择音高提取算法"),
-                                        choices=["pm", "rmvpe", "fcpe"],
-                                        value="rmvpe",
-                                        interactive=True,
-                                    )
+                            vc_transform0 = gr.Number(
+                                label=i18n("变调(整数, 半音数量, 升八度12降八度-12)"),
+                                value=0,
+                            )
                             input_audio0 = gr.Audio(
                                 label=i18n("拖拽或点击上传待处理音频"),
                                 source="upload",
@@ -1954,12 +1794,12 @@ with gr.Blocks(title="RVC WebUI", css=TRAINING_INFO_CSS) as app:
                                 spk_item_dropdown,
                                 input_audio0,
                                 vc_transform0,
-                                f0method0,
                                 file_index1,
                                 index_rate1,
                                 resample_sr0,
                                 rms_mix_rate0,
                                 protect0,
+                                low_vram,
                             ],
                             [vc_output1, vc_output2],
                             api_name="infer_convert",
@@ -1982,12 +1822,6 @@ with gr.Blocks(title="RVC WebUI", css=TRAINING_INFO_CSS) as app:
                         file_index3 = gr.Textbox(
                             label=i18n("特征检索库文件路径（选择模型后自动匹配，可手动修改）"),
                             value="",
-                            interactive=True,
-                        )
-                        f0method1 = gr.Radio(
-                            label=i18n("选择音高提取算法"),
-                            choices=["pm", "rmvpe", "fcpe"],
-                            value="rmvpe",
                             interactive=True,
                         )
                         format1 = gr.Radio(
@@ -2064,13 +1898,13 @@ with gr.Blocks(title="RVC WebUI", css=TRAINING_INFO_CSS) as app:
                             opt_input,
                             inputs,
                             vc_transform1,
-                            f0method1,
                             file_index3,
                             index_rate2,
                             resample_sr1,
                             rms_mix_rate1,
                             protect1,
                             format1,
+                            low_vram,
                         ],
                         [vc_output3],
                         api_name="infer_convert_batch",
@@ -2154,9 +1988,7 @@ with gr.Blocks(title="RVC WebUI", css=TRAINING_INFO_CSS) as app:
                         stop_pymss_button = gr.Button(
                             i18n("停止分离"), variant="stop", visible=False
                         )
-                    pymss_progress = gr.HTML(
-                        value=render_pymss_progress(0, "等待开始", "idle")
-                    )
+                    pymss_progress = gr.HTML(value=render_pymss_progress())
                     vc_output4 = gr.Textbox(label=i18n("输出信息"))
                     but2.click(
                         run_pymss_separation,
@@ -2191,12 +2023,6 @@ with gr.Blocks(title="RVC WebUI", css=TRAINING_INFO_CSS) as app:
                     value="40k",
                     interactive=True,
                 )
-                if_f0_3 = gr.Radio(
-                    label=i18n("模型是否带音高指导(唱歌一定要, 语音可以不要)"),
-                    choices=[True, False],
-                    value=True,
-                    interactive=True,
-                )
                 version19 = gr.Radio(
                     label=i18n("版本"),
                     choices=["v1", "v2"],
@@ -2205,10 +2031,10 @@ with gr.Blocks(title="RVC WebUI", css=TRAINING_INFO_CSS) as app:
                     visible=True,
                 )
                 np7 = gr.Slider(
-                    minimum=0,
+                    minimum=1,
                     maximum=config.n_cpu,
                     step=1,
-                    label=i18n("提取音高和处理数据使用的CPU进程数"),
+                    label=i18n("处理数据使用的CPU进程数"),
                     value=int(np.ceil(config.n_cpu / 1.5)),
                     interactive=True,
                 )
@@ -2308,38 +2134,27 @@ with gr.Blocks(title="RVC WebUI", css=TRAINING_INFO_CSS) as app:
                     queue=False,
                 )
             with gr.Group():
-                gr.Markdown(
-                    value=i18n(
-                        "step2b: 音高与hubert语义特征提取"
-                    )
-                )
+                gr.Markdown(value=i18n("step2b: 音高与hubert语义特征提取"))
                 with gr.Row(equal_height=False):
-                    with gr.Column(scale=3, min_width=320):
+                    with gr.Column(scale=3, min_width=320, visible=IS_GPU):
                         gpus6 = gr.Textbox(
                             label=i18n(
                                 "hubert:以-分隔输入使用的卡号, 例如 0-1-2 使用卡0和卡1和卡2"
                             ),
                             value=feature_gpus,
                             interactive=True,
-                            visible=F0GPUVisible,
+                            visible=IS_GPU,
                         )
-                        gpus_rmvpe = gr.Textbox(
-                            label=i18n(
-                                "rmvpe卡号配置：以-分隔输入使用的不同进程卡号,例如0-0-1使用在卡0上跑2个进程并在卡1上跑1个进程"
-                            ),
-                            value=feature_gpus,
-                            interactive=True,
-                            visible=F0GPUVisible,
-                        )
-                    with gr.Column(scale=2, min_width=260):
+                    with gr.Column(scale=2, min_width=260, visible=IS_GPU):
                         gpu_info9 = gr.Textbox(
-                            label=i18n("显卡信息"), value=gpu_info, visible=F0GPUVisible
+                            label=i18n("显卡信息"), value=gpu_info, visible=IS_GPU
                         )
-                        f0method8 = gr.Radio(
-                            label=i18n("选择音高提取算法"),
-                            choices=["pm", "rmvpe"],
-                            value=default_training_f0_method,
-                            interactive=True,
+                        # @LebedevIV (#2850): keep both API inputs; the UI reuses valid caches.
+                        force_features = gr.Checkbox(
+                            label=i18n('强制重新提取特征（含一键训练）'),
+                            value=False,
+                            visible=False,
+                            interactive=False,
                         )
                     with gr.Column(scale=1, min_width=150):
                         but2 = gr.Button(i18n("特征提取"), variant="primary")
@@ -2358,21 +2173,13 @@ with gr.Blocks(title="RVC WebUI", css=TRAINING_INFO_CSS) as app:
                             max_lines=8,
                             elem_id="training-info-step2b",
                         )
-                f0method8.change(
-                    fn=change_f0_method,
-                    inputs=[f0method8],
-                    outputs=[gpus_rmvpe],
-                )
                 but2.click(
                     extract_f0_feature,
                     [
                         gpus6,
-                        np7,
-                        f0method8,
-                        if_f0_3,
                         exp_dir1,
                         version19,
-                        gpus_rmvpe,
+                        force_features,
                     ],
                     [info2, but2, stop_but2],
                     api_name="train_extract_f0_feature",
@@ -2445,18 +2252,13 @@ with gr.Blocks(title="RVC WebUI", css=TRAINING_INFO_CSS) as app:
                     )
                     sr2.change(
                         change_sr2,
-                        [sr2, if_f0_3, version19],
+                        [sr2, version19],
                         [pretrained_G14, pretrained_D15],
                     )
                     version19.change(
                         change_version19,
-                        [sr2, if_f0_3, version19],
+                        [sr2, version19],
                         [pretrained_G14, pretrained_D15, sr2],
-                    )
-                    if_f0_3.change(
-                        change_f0,
-                        [if_f0_3, sr2, version19],
-                        [f0method8, gpus_rmvpe, pretrained_G14, pretrained_D15],
                     )
                     gpus16 = gr.Textbox(
                         label=i18n(
@@ -2489,7 +2291,6 @@ with gr.Blocks(title="RVC WebUI", css=TRAINING_INFO_CSS) as app:
                         [
                             exp_dir1,
                             sr2,
-                            if_f0_3,
                             spk_id5,
                             save_epoch10,
                             total_epoch11,
@@ -2528,11 +2329,9 @@ with gr.Blocks(title="RVC WebUI", css=TRAINING_INFO_CSS) as app:
                         [
                             exp_dir1,
                             sr2,
-                            if_f0_3,
                             trainset_dir4,
                             spk_id5,
                             np7,
-                            f0method8,
                             save_epoch10,
                             total_epoch11,
                             batch_size12,
@@ -2543,8 +2342,9 @@ with gr.Blocks(title="RVC WebUI", css=TRAINING_INFO_CSS) as app:
                             if_cache_gpu17,
                             if_save_every_weights18,
                             version19,
-                            gpus_rmvpe,
                             training_mode,
+                            force_features,
+                            gpus6,
                         ],
                         [info3, but5, stop_but5, sid0],
                         api_name="train_start_all",
@@ -2694,12 +2494,6 @@ with gr.Blocks(title="RVC WebUI", css=TRAINING_INFO_CSS) as app:
                         value="40k",
                         interactive=True,
                     )
-                    if_f0_ = gr.Radio(
-                        label=i18n("模型是否带音高指导"),
-                        choices=[i18n("是"), i18n("否")],
-                        value=i18n("是"),
-                        interactive=True,
-                    )
                     info__ = gr.Textbox(
                         label=i18n("要置入的模型信息"),
                         value="",
@@ -2728,14 +2522,13 @@ with gr.Blocks(title="RVC WebUI", css=TRAINING_INFO_CSS) as app:
                         ckpt_b,
                         alpha_a,
                         sr_,
-                        if_f0_,
                         info__,
                         name_to_save0,
                         version_2,
                     ],
                     info4,
                     api_name="ckpt_merge",
-                )  # def merge(path1,path2,alpha1,sr,f0,info):
+                )
             with gr.Group():
                 gr.Markdown(
                     value=i18n("修改模型信息(仅支持weights文件夹下提取的小模型文件)")
@@ -2785,7 +2578,7 @@ with gr.Blocks(title="RVC WebUI", css=TRAINING_INFO_CSS) as app:
                 with gr.Row():
                     ckpt_path2 = gr.Textbox(
                         label=i18n("模型路径"),
-                        value="E:\\codes\\py39\\logs\\mi-test_f0_48k\\G_23333.pth",
+                        placeholder="logs/example/G_23333.pth",
                         interactive=True,
                     )
                     save_name = gr.Textbox(
@@ -2795,12 +2588,6 @@ with gr.Blocks(title="RVC WebUI", css=TRAINING_INFO_CSS) as app:
                         label=i18n("目标采样率"),
                         choices=["32k", "40k", "48k"],
                         value="40k",
-                        interactive=True,
-                    )
-                    if_f0__ = gr.Radio(
-                        label=i18n("模型是否带音高指导,1是0否"),
-                        choices=["1", "0"],
-                        value="1",
                         interactive=True,
                     )
                     version_1 = gr.Radio(
@@ -2818,11 +2605,11 @@ with gr.Blocks(title="RVC WebUI", css=TRAINING_INFO_CSS) as app:
                     but9 = gr.Button(i18n("提取"), variant="primary")
                     info7 = gr.Textbox(label=i18n("输出信息"), value="", max_lines=8)
                     ckpt_path2.change(
-                        change_info_, [ckpt_path2], [sr__, if_f0__, version_1]
+                        change_info_, [ckpt_path2], [sr__, version_1]
                     )
                 but9.click(
                     extract_small_model,
-                    [ckpt_path2, save_name, sr__, if_f0__, info___, version_1],
+                    [ckpt_path2, save_name, sr__, info___, version_1],
                     info7,
                     api_name="ckpt_extract",
                 )

@@ -54,8 +54,11 @@ RVC 整合包要求
 - infer\rtrvc.py
 - configs\config.py
 - Python 环境及其依赖
-- HuBERT、RMVPE 等原 RVC 实时推理所需文件
+- HuBERT 和 AstraF0（assets/astraf0.pt），音高提取自动选择 CUDA 或 CPU
 - 用户选择的 .pth 模型
+
+从源码安装时，如缺少 assets/astraf0.pt，请下载官方权重并保存到 RVC 根目录的该路径：
+https://raw.githubusercontent.com/KdaiP/AstraF0/f1b4d62dc9e71cae825133b83aad1dfa58d81478/astraf0/astraf0.pt
 
 配置与日志
 ----------

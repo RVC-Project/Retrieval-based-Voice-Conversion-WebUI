@@ -15,7 +15,7 @@ ffmpeg读取路径带空格、()等特殊符号，可能出现ffmpeg error；训
 ## Q4:如何分享模型
   rvc_root/logs/实验名 下面存储的pth不是用来分享模型用来推理的，而是为了存储实验状态供复现，以及继续训练用的。用来分享的模型应该是weights文件夹下大小为60+MB的pth文件；<br>
   后续将把weights/exp_name.pth和logs/exp_name/added_xxx.index合并打包成weights/exp_name.zip省去填写index的步骤，那么zip文件用来分享，不要分享pth文件，除非是想换机器继续训练；<br>
-  如果你把logs文件夹下的几百MB的pth文件复制/分享到weights文件夹下强行用于推理，可能会出现f0，tgt_sr等各种key不存在的报错。你需要用ckpt选项卡最下面，手工或自动（本地logs下如果能找到相关信息则会自动）选择是否携带音高、目标音频采样率的选项后进行ckpt小模型提取（输入路径填G开头的那个），提取完在weights文件夹下会出现60+MB的pth文件，刷新音色后可以选择使用。<br>
+`logs` 中的大型训练检查点不能直接用于推理。请在 ckpt 页面选择 G 开头的文件，确认采样率和版本后提取小模型。程序自动识别音高引导结构，将模型保存到 `assets/weights/`。
 
 ## Q5:Connection Error.
 也许你关闭了控制台（黑色窗口）。<br>
@@ -26,25 +26,14 @@ ffmpeg读取路径带空格、()等特殊符号，可能出现ffmpeg error；训
 这个不仅是客户端的代理，也包括服务端的代理（例如你使用autodl设置了http_proxy和https_proxy学术加速，使用时也需要unset关掉）<br>
 
 ## Q7:不用WebUI如何通过命令训练推理
-训练脚本：<br>
-可先跑通WebUI，消息窗内会显示数据集处理和训练用命令行；<br>
 
-推理脚本：<br>
-https://huggingface.co/lj1995/VoiceConversionWebUI/blob/main/myinfer.py<br>
+训练、离线推理和实时变声统一用 [AstraF0](https://github.com/KdaiP/AstraF0) 提取音高，自动选择 CUDA 或 CPU。
 
-例子：<br>
+```powershell
+runtime\python.exe -m infer.cli --model "assets\weights\MODEL.pth" --input "input.wav" --output "output.wav" --pitch 0 --index-rate 0
+```
 
-runtime\python.exe myinfer.py 0 "E:\codes\py39\RVC-beta\todo-songs\1111.wav" "E:\codes\py39\logs\mi-test\added_IVF677_Flat_nprobe_7.index" harvest "test.wav" "weights/mi-test.pth" 0.6 cuda:0 True<br>
-
-f0up_key=sys.argv[1]<br>
-input_path=sys.argv[2]<br>
-index_path=sys.argv[3]<br>
-f0method=sys.argv[4]#harvest or pm<br>
-opt_path=sys.argv[5]<br>
-model_path=sys.argv[6]<br>
-index_rate=float(sys.argv[7])<br>
-device=sys.argv[8]<br>
-is_half=bool(sys.argv[9])<br>
+[CLI](cli.md)
 
 ## Q8:Cuda error/Cuda out of memory.
 小概率是cuda配置问题、设备不支持；大概率是显存不够（out of memory）；<br>
@@ -68,9 +57,8 @@ is_half=bool(sys.argv[9])<br>
   index rate用来削减/解决音色泄露问题。调到1，则理论上不存在推理源的音色泄露问题，但音质更倾向于训练集。如果训练集音质比推理源低，则index rate调高可能降低音质。调到0，则不具备利用检索混合来保护训练集音色的效果；<br>
   如果训练集优质时长多，可调高total_epoch，此时模型本身不太会引用推理源和底模的音色，很少存在"音色泄露"问题，此时index_rate不重要，你甚至可以不建立/分享index索引文件。<br>
 
-## Q11:推理怎么选gpu
-config.py文件里device cuda:后面选择卡号；<br>
-卡号和显卡的映射关系，在训练选项卡的显卡信息栏里能看到。<br>
+## Q11:推理怎么选 GPU？
+RVC 自动选择推理设备。AstraF0 优先使用同一张 CUDA 显卡，没有可用 CUDA 时使用 CPU。训练页的 HuBERT 卡号不影响音高提取。
 
 ## Q12:如何推理训练中间保存的pth
 通过ckpt选项卡最下面提取小模型。<br>
@@ -78,11 +66,11 @@ config.py文件里device cuda:后面选择卡号；<br>
 
 ## Q13:如何中断和继续训练
 现阶段只能关闭WebUI控制台双击go-webui.bat重启程序。网页参数也要刷新重新填写；<br>
-继续训练：相同网页参数点训练模型，就会接着上次的checkpoint继续训练。<br>
+继续训练：使用原实验名和参数，点击“训练模型”从检查点恢复。从旧版升级的音高引导实验，请先执行一次“特征提取”。原来不带音高引导的实验，请用新实验名在 WebUI 训练。<br>
 
 ## Q14:训练时出现文件页面/内存error
 进程开太多了，内存炸了。你可能可以通过如下方式解决<br>
-1、"提取音高和处理数据使用的CPU进程数"  酌情拉低；<br>
+1、"处理数据使用的CPU进程数"  酌情拉低；<br>
 2、训练集音频手工切一下，不要太长。<br>
 
 
@@ -105,4 +93,4 @@ wavs16k文件夹下，找到文件大小显著比其他都小的一些音频文�
 
 ## Q18: RuntimeError: The size of tensor a (24) must match the size of tensor b (16) at non-singleton dimension 2
 
-不要中途变更采样率继续训练。如果一定要变更，应更换实验名从头训练。当然你也可以把上次提取的音高和特征（0/1/2/2b folders）拷贝过去加速训练流程。
+更换采样率时请使用新的实验名，重新切分并提取特征后再训练。

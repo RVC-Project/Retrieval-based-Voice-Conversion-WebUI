@@ -41,6 +41,21 @@ Use single-speaker mode for one voice. Use multi-speaker mode when several named
 
 The stages are dataset preprocessing, F0 extraction, HuBERT feature extraction, model training, and index training.
 
+Run modules from the project root with `-m` and named arguments. The positional examples below still work. Each module supports `--help`.
+
+```powershell
+& $PYTHON -m train.preprocess --input "DATASET_DIRECTORY" --sr 40000 --workers 8 --exp-dir "logs\EXPERIMENT" --seconds 3.7
+& $PYTHON -m train.dataset.extract_f0 --exp-dir "logs\EXPERIMENT"
+& $PYTHON -m train.dataset.extract_hubert_feature --device cuda --gpu 0 --version v2 --exp-dir "logs\EXPERIMENT" --half true
+# Prepare the config and file list, then train the model before building the index:
+& $PYTHON -m train.train_index --experiment "EXPERIMENT" --version v2 --output "assets\indices" --workers 8 --mode single
+```
+
+- Preprocessing creates the experiment directory. For multiple speakers replace `--input` with `--manifest "logs\EXPERIMENT\multispeaker_manifest.json"`. Only the latest set of slices is used; older files remain on disk.
+- Pitch extraction uses AstraF0 with automatic CUDA/CPU selection. When installing from source, follow the [model setup instructions](README.en.md#models-and-runtime-directories) to obtain `assets/astraf0.pt`. HuBERT device flags only apply to HuBERT.
+- Extraction rebuilds empty, corrupt and stale features automatically. The first extraction in an older experiment without `.rvc_cache` records refreshes its features. Feature extraction and one-click training in the WebUI reuse valid caches by default. After changing models or to regenerate everything, append `--force` to both extraction commands below.
+- Training skips clips shorter than `segment_size / hop_length` frames after alignment. If no clips remain, check the sample rate, duration and extraction logs. `config.json`, `filelist.txt` and speaker manifests accept UTF-8 with or without a BOM.
+
 ### Single-speaker preprocessing
 
 ```powershell
@@ -56,38 +71,18 @@ Subdirectory names use `Name_ID_Repeat`, and IDs range from `0` through `109`.
 ```powershell
 & $PYTHON -c "from tools.multispeaker import build_manifest_from_root,write_manifest; write_manifest(r'logs\EXPERIMENT',build_manifest_from_root(r'DATASET_ROOT'))"
 
-& $PYTHON train\preprocess.py "" 40000 8 "logs\EXPERIMENT" False 3.7 "logs\EXPERIMENT\multispeaker_manifest.json"
+& $PYTHON -m train.preprocess --manifest "logs\EXPERIMENT\multispeaker_manifest.json" --sr 40000 --workers 8 --exp-dir "logs\EXPERIMENT" --seconds 3.7
 ```
 
 The repeat count duplicates final `filelist.txt` records only. Preprocessing, F0 extraction, and HuBERT extraction are not repeated.
 
-### F0 extraction
-
-CPU with PM:
+### AstraF0
 
 ```powershell
-& $PYTHON train\dataset\extract_f0.py cpu "logs\EXPERIMENT" 8 pm
+& $PYTHON -m train.dataset.extract_f0 --exp-dir "logs\EXPERIMENT"
 ```
 
-CPU with RMVPE:
-
-```powershell
-& $PYTHON train\dataset\extract_f0.py cpu "logs\EXPERIMENT" 8 rmvpe
-```
-
-CUDA with RMVPE:
-
-```powershell
-& $PYTHON train\dataset\extract_f0.py cuda 1 0 0 "logs\EXPERIMENT" true
-```
-
-The CUDA arguments are total process count, current process index, GPU ID, experiment directory, and half-precision flag. Start one command for each process index when using several processes.
-
-DirectML with RMVPE:
-
-```powershell
-& $PYTHON train\dataset\extract_f0.py dml "logs\EXPERIMENT"
-```
+Reads audio from `1_16k_wavs` in 10 ms hops and fills gaps with `np.interp`. Discrete pitch (1–255) goes to `2a_f0`, continuous pitch (Hz) to `2b-f0nsf`. Run this command once for older experiments to replace pitch from other estimators. Fully unvoiced clips are skipped.
 
 ### HuBERT feature extraction
 
@@ -130,7 +125,7 @@ A multi-speaker F0 record adds the speaker name:
 wav_path|HuBERT_feature_path|coarse_F0_path|continuous_F0_path|speaker_ID|speaker_name
 ```
 
-Remove both F0 path fields for a non-F0 model. A multi-speaker `config.json` also needs:
+The trainer infers the model architecture from the filelist. Legacy non-pitch filelists contain WAV, HuBERT, speaker ID and optionally the speaker name. A multi-speaker `config.json` also needs:
 
 ```json
 {
@@ -146,10 +141,14 @@ Remove both F0 path fields for a non-F0 model. A multi-speaker `config.json` als
 
 The WebUI Model Training and One-click Training actions generate both files automatically. A pure CLI workflow prepares them before invoking `train.py`.
 
+To resume a legacy experiment without pitch guidance, keep its original `filelist.txt` and `config.json` and omit `-pg` and `-pd` from the command below. Training resumes at the epoch following the latest matching `G_*.pth` and `D_*.pth` pair. Set `-te` to the desired total epoch count. Use a new experiment name for pitch-guided training in WebUI.
+
+After an interrupted save, training uses a complete pair from the same step and epoch. If no matching pair remains, restore both files together or use a new experiment name to start over. With `-l 1` the filenames are fixed. Allow temporary disk space for one additional pair while saving.
+
 ### Model training
 
 ```powershell
-& $PYTHON train\train.py -e "EXPERIMENT" -sr 40k -f0 1 -bs 8 -g 0 -te 200 -se 5 -pg assets\pretrained_v2\f0G40k.pth -pd assets\pretrained_v2\f0D40k.pth -l 0 -c 0 -sw 1 -v v2
+& $PYTHON -m train.train -e "EXPERIMENT" -sr 40k -bs 8 -g 0 -te 200 -se 5 -pg assets\pretrained_v2\f0G40k.pth -pd assets\pretrained_v2\f0D40k.pth -l 0 -c 0 -sw 1 -v v2
 ```
 
 Common options:
@@ -158,7 +157,6 @@ Common options:
 | --- | --- |
 | `-e` | Experiment name under `logs` |
 | `-sr` | `32k`, `40k`, or `48k` |
-| `-f0` | `1` enables F0; `0` disables it |
 | `-bs` | Batch size per GPU |
 | `-g` | GPU IDs such as `0` or `0-1`; omit for CPU training |
 | `-te` | Total epochs, up to 1200 |
@@ -216,7 +214,6 @@ Multi-speaker models with `speaker_info` print IDs and names. Older or single-sp
   --input "D:\input.wav" `
   --output "D:\output.wav" `
   --pitch 0 `
-  --f0-method rmvpe `
   --index-rate 0.75
 ```
 
@@ -275,12 +272,12 @@ Common inference options:
 | --- | --- | --- |
 | `--speaker-id` | Single: 0; multi: smallest declared ID | Inference speaker |
 | `--pitch` | `0` | Pitch shift in semitones |
-| `--f0-method` | `rmvpe` | `pm` or `rmvpe` |
 | `--index-rate` | `0.75` | Retrieval blend ratio |
 | `--resample-sr` | `0` | Output sample rate; 0 keeps the model rate |
 | `--rms-mix-rate` | `1.0` | Output RMS-envelope blend ratio |
 | `--protect` | `0.33` | Consonant and breath protection, from 0 to 0.5 |
 | `--overwrite` | Off | Replace existing output files |
+| `--low-vram` | Off | Decode on CPU and use shorter pitch and synthesis chunks for single and batch conversion. Keeps automatic device and precision selection. The WebUI hides this option and leaves it off by default. |
 
 Successful completion returns exit code 0, an inference failure returns 1, and user interruption returns 130.
 

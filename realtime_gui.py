@@ -7,7 +7,8 @@ from tools.file_io import read_text
 
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 
-os.environ["OMP_NUM_THREADS"] = "4"
+os.environ.setdefault("OMP_NUM_THREADS", "4")
+os.environ.setdefault("OMP_WAIT_POLICY", "PASSIVE")
 
 realtime_config_path = os.path.join(now_dir, "configs", "config.json")
 
@@ -58,7 +59,6 @@ if __name__ == "__main__":
             self.O_noise_reduce = False
             self.rms_mix_rate = 0.0
             self.index_rate = 0.0
-            self.f0method = "rmvpe"
             self.sg_hostapi = ""
             self.wasapi_exclusive = False
             self.sg_input_device = ""
@@ -85,11 +85,6 @@ if __name__ == "__main__":
                 data = json.loads(read_text(realtime_config_path))
                 data["sr_model"] = data["sr_type"] == "sr_model"
                 data["sr_device"] = data["sr_type"] == "sr_device"
-                if data.get("f0method") not in ("pm", "rmvpe", "fcpe"):
-                    data["f0method"] = "rmvpe"
-                data["pm"] = data["f0method"] == "pm"
-                data["rmvpe"] = data["f0method"] == "rmvpe"
-                data["fcpe"] = data["f0method"] == "fcpe"
                 if data["sg_hostapi"] in self.hostapis:
                     self.update_devices(hostapi_name=data["sg_hostapi"])
                     if (
@@ -134,13 +129,9 @@ if __name__ == "__main__":
                         "block_time": 0.25,
                         "crossfade_length": 0.05,
                         "extra_time": 2.5,
-                        "f0method": "rmvpe",
                     }
                     data["sr_model"] = data["sr_type"] == "sr_model"
                     data["sr_device"] = data["sr_type"] == "sr_device"
-                    data["pm"] = data["f0method"] == "pm"
-                    data["rmvpe"] = data["f0method"] == "rmvpe"
-                    data["fcpe"] = data["f0method"] == "fcpe"
             return data
 
         def launcher(self):
@@ -298,30 +289,6 @@ if __name__ == "__main__":
                                     enable_events=True,
                                 ),
                             ],
-                            [
-                                sg.Text(i18n("音高算法")),
-                                sg.Radio(
-                                    "pm",
-                                    "f0method",
-                                    key="pm",
-                                    default=data.get("pm", False),
-                                    enable_events=True,
-                                ),
-                                sg.Radio(
-                                    "rmvpe",
-                                    "f0method",
-                                    key="rmvpe",
-                                    default=data.get("rmvpe", True),
-                                    enable_events=True,
-                                ),
-                                sg.Radio(
-                                    "fcpe",
-                                    "f0method",
-                                    key="fcpe",
-                                    default=data.get("fcpe", False),
-                                    enable_events=True,
-                                ),
-                            ],
                         ],
                         title=i18n("常规设置"),
                     ),
@@ -467,9 +434,6 @@ if __name__ == "__main__":
                             "block_time": values["block_time"],
                             "crossfade_length": values["crossfade_length"],
                             "extra_time": values["extra_time"],
-                            "f0method": ["pm", "rmvpe", "fcpe"][
-                                [values["pm"], values["rmvpe"], values["fcpe"]].index(True)
-                            ],
                         }
                         with open(realtime_config_path, "w", encoding="utf8") as j:
                             json.dump(settings, j)
@@ -503,8 +467,6 @@ if __name__ == "__main__":
                         self.rvc.change_index_rate(values["index_rate"])
                 elif event == "rms_mix_rate":
                     self.gui_config.rms_mix_rate = values["rms_mix_rate"]
-                elif event in ["pm", "rmvpe", "fcpe"]:
-                    self.gui_config.f0method = event
                 elif event == "I_noise_reduce":
                     self.gui_config.I_noise_reduce = values["I_noise_reduce"]
                     if self.stream is not None:
@@ -560,9 +522,6 @@ if __name__ == "__main__":
             self.gui_config.O_noise_reduce = values["O_noise_reduce"]
             self.gui_config.rms_mix_rate = values["rms_mix_rate"]
             self.gui_config.index_rate = values["index_rate"]
-            self.gui_config.f0method = ["pm", "rmvpe", "fcpe"][
-                [values["pm"], values["rmvpe"], values["fcpe"]].index(True)
-            ]
             return True
 
         def start_vc(self):
@@ -680,56 +639,39 @@ if __name__ == "__main__":
             self.tg = TorchGate(
                 sr=self.gui_config.samplerate, n_fft=4 * self.zc, prop_decrease=0.9
             ).to(self.config.device)
-            self.prewarm_cuda_graph()
+            self.prewarm_inference()
             self.start_stream()
 
-        def prewarm_cuda_graph(self):
-            if not cuda_graph_enabled(self.config.device):
+        def prewarm_inference(self):
+            use_graph = cuda_graph_enabled(self.config.device)
+            # Warm CPU pitch JIT before the audio callback, also on DirectML.
+            if not use_graph and self.input_wav.device.type not in ("privateuseone", "cpu"):
                 return
+            mode = self.function
             try:
-                printt(i18n("正在预热CUDA Graph"))
-                samples = self.input_wav_res.shape[0]
-                phase = torch.arange(
-                    samples, device=self.config.device, dtype=torch.float32
-                )
-                probe = 0.05 * torch.sin(2 * np.pi * 220.0 * phase / 16000.0)
-                self.input_wav_res.copy_(probe)
-
-                if self.gui_config.I_noise_reduce:
-                    short = self.input_wav[
-                        -self.sola_buffer_frame - self.block_frame :
-                    ].unsqueeze(0)
-                    self.tg(short, self.input_wav.unsqueeze(0))
-
-                resample_input = self.input_wav[-self.block_frame - 2 * self.zc :]
-                run_cuda_graph(
-                    self.resampler,
-                    "realtime-input-resample",
-                    lambda audio: self.resampler(audio),
-                    resample_input,
-                )
-
-                inferred = self.rvc.infer(
-                    self.input_wav_res,
-                    self.block_frame_16k,
-                    self.skip_head,
-                    self.return_length,
-                    self.gui_config.f0method,
-                )
-                if self.resampler2 is not None:
-                    inferred = run_cuda_graph(
-                        self.resampler2,
-                        "realtime-output-resample",
-                        lambda audio: self.resampler2(audio),
-                        inferred,
-                    )
-                if self.gui_config.O_noise_reduce:
-                    self.tg(inferred.unsqueeze(0), self.output_buffer.unsqueeze(0))
-                torch.cuda.synchronize(self.config.device)
-                printt(i18n("CUDA Graph预热完成"))
+                # Input monitoring can switch to VC without restarting the stream.
+                self.function = "vc"
+                if use_graph:
+                    printt(i18n("正在预热CUDA Graph"))
+                # Warm the actual block path before opening the stream, including
+                # both gate sizes for live noise reduction changes and SOLA.
+                phase = np.arange(self.block_frame, dtype=np.float32)
+                tone = 0.05 * np.sin(2 * np.pi * 220.0 * phase / self.gui_config.samplerate)
+                probe = np.repeat(tone[:, None], self.gui_config.channels, axis=1)
+                output = np.empty_like(probe)
+                self.process_block(probe, output, True, True)
+                if self.input_wav.device.type == "privateuseone":
+                    # Let DirectML finish its first ungated blocks before streaming.
+                    for _ in range(2):
+                        self.process_block(probe, output, False, False)
+                if use_graph:
+                    torch.cuda.synchronize(self.config.device)
+                    printt(i18n("CUDA Graph预热完成"))
             except Exception:
                 printt(traceback.format_exc())
             finally:
+                self.function = mode
+                self.rms_buffer.fill(0)
                 self.input_wav.zero_()
                 self.input_wav_denoise.zero_()
                 self.input_wav_res.zero_()
@@ -777,6 +719,15 @@ if __name__ == "__main__":
             """
             global flag_vc
             start_time = time.perf_counter()
+            self.process_block(
+                indata, outdata, self.gui_config.I_noise_reduce, self.gui_config.O_noise_reduce
+            )
+            total_time = time.perf_counter() - start_time
+            if flag_vc:
+                self.window["infer_time"].update(int(total_time * 1000))
+            printt(i18n("推理耗时：%.2f秒"), total_time)
+
+        def process_block(self, indata, outdata, input_nr, output_nr):
             indata = librosa.to_mono(indata.T)
             if self.gui_config.threhold > -60:
                 indata = np.append(self.rms_buffer, indata)
@@ -802,7 +753,7 @@ if __name__ == "__main__":
                 self.block_frame_16k :
             ].clone()
             # input noise reduction and resampling
-            if self.gui_config.I_noise_reduce:
+            if input_nr:
                 self.input_wav_denoise[: -self.block_frame] = self.input_wav_denoise[
                     self.block_frame :
                 ].clone()
@@ -842,7 +793,6 @@ if __name__ == "__main__":
                     self.block_frame_16k,
                     self.skip_head,
                     self.return_length,
-                    self.gui_config.f0method,
                 )
                 if self.resampler2 is not None:
                     infer_wav = run_cuda_graph(
@@ -851,12 +801,12 @@ if __name__ == "__main__":
                         lambda audio: self.resampler2(audio),
                         infer_wav,
                     )
-            elif self.gui_config.I_noise_reduce:
+            elif input_nr:
                 infer_wav = self.input_wav_denoise[self.extra_frame :].clone()
             else:
                 infer_wav = self.input_wav[self.extra_frame :].clone()
             # output noise reduction
-            if self.gui_config.O_noise_reduce and self.function == "vc":
+            if output_nr and self.function == "vc":
                 self.output_buffer[: -self.block_frame] = self.output_buffer[
                     self.block_frame :
                 ].clone()
@@ -866,7 +816,7 @@ if __name__ == "__main__":
                 ).squeeze(0)
             # volume envelop mixing
             if self.gui_config.rms_mix_rate < 1 and self.function == "vc":
-                if self.gui_config.I_noise_reduce:
+                if input_nr:
                     input_wav = self.input_wav_denoise[self.extra_frame :]
                 else:
                     input_wav = self.input_wav[self.extra_frame :]
@@ -931,10 +881,6 @@ if __name__ == "__main__":
                 .cpu()
                 .numpy()
             )
-            total_time = time.perf_counter() - start_time
-            if flag_vc:
-                self.window["infer_time"].update(int(total_time * 1000))
-            printt(i18n("推理耗时：%.2f秒"), total_time)
 
         def update_devices(self, hostapi_name=None):
             """获取设备列表"""

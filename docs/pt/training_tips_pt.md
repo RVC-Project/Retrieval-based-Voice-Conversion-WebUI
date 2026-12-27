@@ -8,8 +8,7 @@ Explicarei ao longo das etapas na guia de treinamento da GUI.
 ## Passo 1
 Defina o nome do experimento aqui.
 
-Você também pode definir aqui se o modelo deve levar em consideração o pitch.
-Se o modelo não considerar o tom, o modelo será mais leve, mas não será adequado para cantar.
+O treinamento e a conversão offline ou em tempo real usam [AstraF0](https://github.com/KdaiP/AstraF0) com seleção automática entre CUDA e CPU.
 
 Os dados de cada experimento são colocados em `/logs/nome-do-seu-modelo/`.
 
@@ -31,7 +30,7 @@ Primeiro, o áudio de entrada é dividido pela detecção de partes de silêncio
 
 ## Passo 2b
 ### Extrair pitch
-Extraia informações de pitch de arquivos wav. Extraia as informações de pitch (=f0) usando o método incorporado em Parselmouth ou pyworld e salve-as em `/logs/nome-do-seu-modelo/2a_f0`. Em seguida, converta logaritmicamente as informações de pitch para um número inteiro entre 1 e 255 e salve-as em `/logs/nome-do-seu-modelo/2b-f0nsf`.
+O AstraF0 salva o tom discreto (1–255) em `2a_f0` e a frequência contínua (Hz) em `2b-f0nsf`.
 
 ### Extrair feature_print
 Converta o arquivo wav para incorporação antecipadamente usando HuBERT. Leia o arquivo wav salvo em `/logs/nome-do-seu-modelo/1_16k_wavs`, converta o arquivo wav em recursos de 256 dimensões com HuBERT e salve no formato npy em `/logs/nome-do-seu-modelo/3_feature256`.
@@ -48,8 +47,7 @@ O RVC começa a treinar o modelo a partir de pesos pré-treinados em vez de 0, p
 
 Por padrão
 
-- Se você considerar o pitch, ele carrega `rvc-location/pretrained/f0G40k.pth` e `rvc-location/pretrained/f0D40k.pth`.
-- Se você não considerar o pitch, ele carrega `rvc-location/pretrained/f0G40k.pth` e `rvc-location/pretrained/f0D40k.pth`.
+- V2 40 kHz: `assets/pretrained_v2/f0G40k.pth`, `assets/pretrained_v2/f0D40k.pth`
 
 Ao aprender, os parâmetros do modelo são salvos em `logs/nome-do-seu-modelo/G_{}.pth` e `logs/nome-do-seu-modelo/D_{}.pth` para cada save_every_epoch, mas especificando nesse caminho, você pode começar a aprender. Você pode reiniciar ou iniciar o treinamento a partir de weights de modelo aprendidos em um experimento diferente.
 

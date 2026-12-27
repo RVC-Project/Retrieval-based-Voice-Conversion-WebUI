@@ -9,12 +9,12 @@ from time import time as ttime
 import faiss
 import librosa
 import numpy as np
-import parselmouth
 import torch
 import torch.nn.functional as F
 from scipy import signal
 
 from infer.hubert import extract_hubert_features
+from infer.pitch import HOP, SAMPLE_RATE, PitchExtractor, coarse_f0
 from tools.cuda_graph import cuda_graph_enabled, run_cuda_graph
 
 bh, ah = signal.butter(N=5, Wn=48, btype="high", fs=16000)
@@ -51,8 +51,8 @@ class Pipeline(object):
             config.x_max,
             config.is_half,
         )
-        self.sr = 16000  # hubert输入采样率
-        self.window = 160  # 每帧点数
+        self.sr = SAMPLE_RATE
+        self.window = HOP
         self.t_pad = self.sr * self.x_pad  # 每条前后pad时间
         self.t_pad_tgt = tgt_sr * self.x_pad
         self.t_pad2 = self.t_pad * 2
@@ -60,83 +60,11 @@ class Pipeline(object):
         self.t_center = self.sr * self.x_center  # 查询切点位置
         self.t_max = self.sr * self.x_max  # 免查询时长阈值
         self.device = config.device
+        self.pitch_extractor = PitchExtractor(self.device)
 
-    def get_f0(
-        self,
-        x,
-        p_len,
-        f0_up_key,
-        f0_method,
-    ):
-        if f0_method not in ("pm", "rmvpe", "fcpe"):
-            raise ValueError(f"Unsupported F0 method: {f0_method}")
-        time_step = self.window / self.sr * 1000
-        f0_min = 50
-        f0_max = 1100
-        f0_mel_min = 1127 * np.log(1 + f0_min / 700)
-        f0_mel_max = 1127 * np.log(1 + f0_max / 700)
-        if f0_method == "pm":
-            f0 = (
-                parselmouth.Sound(x, self.sr)
-                .to_pitch_ac(
-                    time_step=time_step / 1000,
-                    voicing_threshold=0.6,
-                    pitch_floor=f0_min,
-                    pitch_ceiling=f0_max,
-                )
-                .selected_array["frequency"]
-            )
-            pad_size = (p_len - len(f0) + 1) // 2
-            if pad_size > 0 or p_len - len(f0) - pad_size > 0:
-                f0 = np.pad(
-                    f0, [[pad_size, p_len - len(f0) - pad_size]], mode="constant"
-                )
-        elif f0_method == "rmvpe":
-            if not hasattr(self, "model_rmvpe"):
-                from infer.rmvpe import RMVPE
-
-                logger.info(
-                    "Loading rmvpe model,%s" % "%s/rmvpe.pt" % os.environ["rmvpe_root"]
-                )
-                self.model_rmvpe = RMVPE(
-                    "%s/rmvpe.pt" % os.environ["rmvpe_root"],
-                    is_half=self.is_half,
-                    device=self.device,
-                )
-            f0 = self.model_rmvpe.infer_from_audio(x, thred=0.03)
-
-            if "privateuseone" in str(self.device):  # clean ortruntime memory
-                del self.model_rmvpe.model
-                del self.model_rmvpe
-                logger.info("Cleaning ortruntime memory")
-        elif f0_method == "fcpe":
-            if not hasattr(self, "model_fcpe"):
-                from infer.fcpe import FCPEInfer
-
-                logger.info("Loading fcpe model")
-                self.model_fcpe = FCPEInfer(self.device)
-            f0 = self.model_fcpe.infer(
-                torch.from_numpy(x).unsqueeze(0).float(),
-                sr=self.sr,
-                decoder_mode="local_argmax",
-                threshold=0.006,
-            ).squeeze().detach().cpu().numpy()
-
-        try:
-            uv = f0 == 0
-            f0[uv] = np.interp(np.where(uv)[0], np.where(~uv)[0], f0[~uv])
-        except Exception:
-            traceback.print_exc()
-        f0 *= pow(2, f0_up_key / 12)
-        f0bak = f0.copy()
-        f0_mel = 1127 * np.log(1 + f0 / 700)
-        f0_mel[f0_mel > 0] = (f0_mel[f0_mel > 0] - f0_mel_min) * 254 / (
-            f0_mel_max - f0_mel_min
-        ) + 1
-        f0_mel[f0_mel <= 1] = 1
-        f0_mel[f0_mel > 255] = 255
-        f0_coarse = np.rint(f0_mel).astype(np.int32)
-        return f0_coarse, f0bak  # 1-0
+    def get_f0(self, x, f0_up_key):
+        f0 = self.pitch_extractor(x, f0_up_key)
+        return coarse_f0(f0), f0
 
     def vc(
         self,
@@ -260,7 +188,6 @@ class Pipeline(object):
         audio,
         times,
         f0_up_key,
-        f0_method,
         file_index,
         index_rate,
         if_f0,
@@ -269,6 +196,7 @@ class Pipeline(object):
         rms_mix_rate,
         version,
         protect,
+        low_vram=False,
     ):
         if (
             file_index != ""
@@ -283,115 +211,72 @@ class Pipeline(object):
                 index = index_vectors = None
         else:
             index = index_vectors = None
+        # Low-VRAM mode requested by @LebedevIV (#2848). Keep the settings local
+        # to this request: concurrent conversions share the same Pipeline instance.
+        if low_vram:
+            t_pad, trim = self.sr, tgt_sr
+            t_query, t_center, t_max = 5 * self.sr, 30 * self.sr, 32 * self.sr
+        else:
+            t_pad, trim = self.t_pad, self.t_pad_tgt
+            t_query, t_center, t_max = self.t_query, self.t_center, self.t_max
         audio = signal.filtfilt(bh, ah, audio)
         audio_pad = np.pad(audio, (self.window // 2, self.window // 2), mode="reflect")
         opt_ts = []
-        if audio_pad.shape[0] > self.t_max:
+        if audio_pad.shape[0] > t_max:
             audio_sum = np.zeros_like(audio)
             for i in range(self.window):
                 audio_sum += np.abs(audio_pad[i : i - self.window])
-            for t in range(self.t_center, audio.shape[0], self.t_center):
-                opt_ts.append(
-                    t
-                    - self.t_query
-                    + np.where(
-                        audio_sum[t - self.t_query : t + self.t_query]
-                        == audio_sum[t - self.t_query : t + self.t_query].min()
-                    )[0][0]
-                )
+            for t in range(t_center, audio.shape[0], t_center):
+                start = t - t_query
+                cut = start + np.argmin(audio_sum[start : t + t_query])
+                opt_ts.append(int(cut) // self.window * self.window)
         s = 0
         audio_opt = []
-        t = None
         t1 = ttime()
-        audio_pad = np.pad(audio, (self.t_pad, self.t_pad), mode="reflect")
-        p_len = audio_pad.shape[0] // self.window
+        audio_pad = np.pad(audio, (t_pad, t_pad), mode="reflect")
         sid = torch.tensor(sid, device=self.device).unsqueeze(0).long()
         pitch, pitchf = None, None
-        if if_f0 == 1:
-            pitch, pitchf = self.get_f0(
-                audio_pad,
-                p_len,
-                f0_up_key,
-                f0_method,
-            )
-            pitch = pitch[:p_len]
-            pitchf = pitchf[:p_len]
-            pitchf = pitchf.astype(np.float32)
+        if if_f0 == 1 and not low_vram:
+            pitch, pitchf = self.get_f0(audio_pad, f0_up_key)
             pitch = torch.tensor(pitch, device=self.device).unsqueeze(0).long()
             pitchf = torch.tensor(pitchf, device=self.device).unsqueeze(0).float()
         t2 = ttime()
         times[1] += t2 - t1
-        for t in opt_ts:
-            t = t // self.window * self.window
-            if if_f0 == 1:
-                audio_opt.append(
-                    self.vc(
-                        model,
-                        net_g,
-                        sid,
-                        audio_pad[s : t + self.t_pad2 + self.window],
-                        pitch[:, s // self.window : (t + self.t_pad2) // self.window],
-                        pitchf[:, s // self.window : (t + self.t_pad2) // self.window],
-                        times,
-                        index,
-                        index_vectors,
-                        index_rate,
-                        version,
-                        protect,
-                    )[self.t_pad_tgt : -self.t_pad_tgt]
-                )
-            else:
-                audio_opt.append(
-                    self.vc(
-                        model,
-                        net_g,
-                        sid,
-                        audio_pad[s : t + self.t_pad2 + self.window],
-                        None,
-                        None,
-                        times,
-                        index,
-                        index_vectors,
-                        index_rate,
-                        version,
-                        protect,
-                    )[self.t_pad_tgt : -self.t_pad_tgt]
-                )
+        for t in [*opt_ts, len(audio)]:
+            end = t + 2 * t_pad
+            chunk = audio_pad[s : end + self.window]
+            coarse = continuous = None
+            if if_f0 == 1 and low_vram:
+                # The overlap supplies pitch context on both sides of each cut.
+                started = ttime()
+                frames = (end - s) // self.window
+                a, b = self.get_f0(chunk, f0_up_key)
+                coarse = torch.as_tensor(
+                    a[:frames], device=self.device, dtype=torch.long
+                )[None]
+                continuous = torch.as_tensor(
+                    b[:frames], device=self.device, dtype=torch.float32
+                )[None]
+                times[1] += ttime() - started
+            elif pitch is not None:
+                span = slice(s // self.window, end // self.window)
+                coarse, continuous = pitch[:, span], pitchf[:, span]
+            converted = self.vc(
+                model,
+                net_g,
+                sid,
+                chunk,
+                coarse,
+                continuous,
+                times,
+                index,
+                index_vectors,
+                index_rate,
+                version,
+                protect,
+            )
+            audio_opt.append(converted[trim:-trim])
             s = t
-        if if_f0 == 1:
-            audio_opt.append(
-                self.vc(
-                    model,
-                    net_g,
-                    sid,
-                    audio_pad[t:],
-                    pitch[:, t // self.window :] if t is not None else pitch,
-                    pitchf[:, t // self.window :] if t is not None else pitchf,
-                    times,
-                    index,
-                    index_vectors,
-                    index_rate,
-                    version,
-                    protect,
-                )[self.t_pad_tgt : -self.t_pad_tgt]
-            )
-        else:
-            audio_opt.append(
-                self.vc(
-                    model,
-                    net_g,
-                    sid,
-                    audio_pad[t:],
-                    None,
-                    None,
-                    times,
-                    index,
-                    index_vectors,
-                    index_rate,
-                    version,
-                    protect,
-                )[self.t_pad_tgt : -self.t_pad_tgt]
-            )
         audio_opt = np.concatenate(audio_opt)
         if rms_mix_rate != 1:
             audio_opt = change_rms(audio, 16000, audio_opt, tgt_sr, rms_mix_rate)

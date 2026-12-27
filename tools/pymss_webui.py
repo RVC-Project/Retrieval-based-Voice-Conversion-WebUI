@@ -19,11 +19,13 @@ import soundfile as sf
 import torch
 
 from configs.config import Config
+from i18n.i18n import I18nAuto
 from tools.process_utils import kill_process_tree
 
 
 logger = logging.getLogger(__name__)
 config = Config()
+i18n = I18nAuto()
 weight_pymss_root = Path(os.getenv("weight_pymss_root", "assets/pymss_weights"))
 tools_root = str(Path(__file__).resolve().parent)
 if tools_root not in sys.path:
@@ -128,9 +130,11 @@ MODEL_SPECS = (
     ),
 )
 
+# Keep the original labels and stable IDs valid for existing API clients.
 MODEL_BY_LABEL = {spec.label: spec for spec in MODEL_SPECS}
+MODEL_BY_LABEL.update({i18n(spec.label): spec for spec in MODEL_SPECS})
 MODEL_BY_ID = {spec.model_id: spec for spec in MODEL_SPECS}
-PYMSS_MODEL_CHOICES = [spec.label for spec in MODEL_SPECS]
+PYMSS_MODEL_CHOICES = [i18n(spec.label) for spec in MODEL_SPECS]
 PYMSS_WORKER_STATE_LOCK = threading.Lock()
 PYMSS_WORKER_STATE = {
     "task_id": 0,
@@ -185,7 +189,7 @@ def resolve_model(model_name):
         return MODEL_SPECS[0]
     spec = MODEL_BY_LABEL.get(model_name) or MODEL_BY_ID.get(model_name)
     if spec is None:
-        raise ValueError("Unknown separation model: %s" % model_name)
+        raise ValueError(i18n("未知的分离模型：%s") % model_name)
     return spec
 
 
@@ -230,7 +234,7 @@ def _write_audio(path, audio, sample_rate, output_format):
     elif audio.ndim == 2 and audio.shape[1] in (1, 2):
         channels = audio.shape[1]
     else:
-        raise ValueError("Unsupported audio shape: %s" % (audio.shape,))
+        raise ValueError(i18n("不支持的音频形状：%s") % (audio.shape,))
 
     if output_format == "wav":
         sf.write(path, audio, sample_rate, format="WAV", subtype="FLOAT")
@@ -261,7 +265,7 @@ def _write_audio(path, audio, sample_rate, output_format):
     elif output_format == "m4a":
         command.extend(("-c:a", "aac", "-aac_coder", "fast", "-b:a", "320k"))
     else:
-        raise ValueError("Unsupported output format: %s" % output_format)
+        raise ValueError(i18n("不支持的输出格式：%s") % output_format)
     command.append(path)
     completed = subprocess.run(
         command,
@@ -272,7 +276,7 @@ def _write_audio(path, audio, sample_rate, output_format):
     )
     if completed.returncode != 0:
         detail = completed.stderr.decode("utf-8", errors="replace").strip()
-        raise RuntimeError("FFmpeg audio encoding failed: %s" % detail)
+        raise RuntimeError(i18n("FFmpeg 音频编码失败：%s") % detail)
 
 
 class MSSTBatchSeparator:
@@ -290,17 +294,17 @@ class MSSTBatchSeparator:
             from pymss import MSSeparator, load_audio
         except ImportError as error:
             raise RuntimeError(
-                "项目内置的 pymss 运行库加载失败"
+                i18n("项目内置的 PyMSS 运行库加载失败")
             ) from error
 
         self.spec = spec
         self.output_format = output_format.lower()
         if self.output_format not in {"wav", "flac", "mp3", "m4a"}:
-            raise ValueError("Unsupported output format: %s" % output_format)
+            raise ValueError(i18n("不支持的输出格式：%s") % output_format)
         desired_root = clean_path(desired_root)
         secondary_root = clean_path(secondary_root)
         if not desired_root or not secondary_root:
-            raise ValueError("输出文件夹不能为空")
+            raise ValueError(i18n("输出文件夹不能为空"))
         self.desired_root = os.path.abspath(desired_root)
         self.secondary_root = os.path.abspath(secondary_root)
         os.makedirs(self.desired_root, exist_ok=True)
@@ -362,7 +366,7 @@ class MSSTBatchSeparator:
             )
             if use_dml and model_dtype == "float16" and self.model_dtype != "float16":
                 raise RuntimeError(
-                    "DirectML FP16 was requested, but the loaded model uses %s"
+                    i18n("请求使用 DirectML FP16，但加载的模型使用 %s")
                     % self.model_dtype
                 )
             self._save_pool = ThreadPoolExecutor(
@@ -401,7 +405,7 @@ class MSSTBatchSeparator:
         try:
             _write_audio(temp_path, audio, sample_rate, self.output_format)
             if not os.path.isfile(temp_path) or os.path.getsize(temp_path) == 0:
-                raise RuntimeError("音频编码没有生成有效文件: %s" % output_path)
+                raise RuntimeError(i18n("音频编码没有生成有效文件：%s") % output_path)
             os.replace(temp_path, output_path)
         except Exception:
             if os.path.exists(temp_path):
@@ -419,10 +423,10 @@ class MSSTBatchSeparator:
             self.spec.secondary_stem,
         }.difference(results)
         if missing:
-            raise RuntimeError("模型缺少输出 stem: %s" % ", ".join(sorted(missing)))
+            raise RuntimeError(i18n("模型缺少输出音轨：%s") % ", ".join(sorted(missing)))
         for stem in (self.spec.desired_stem, self.spec.secondary_stem):
             if not np.isfinite(np.asarray(results[stem])).all():
-                raise FloatingPointError("模型输出包含 NaN/Inf: %s" % stem)
+                raise FloatingPointError(i18n("模型输出包含 NaN/Inf：%s") % stem)
 
         file_stem = Path(input_path).stem
         encode_started = time.perf_counter()
@@ -538,7 +542,7 @@ def _pymss_worker_main(request_path):
         spec = resolve_model(request["model_id"])
         input_paths = [os.path.abspath(path) for path in request["input_paths"]]
         if not input_paths:
-            raise ValueError("没有找到可处理的音频文件")
+            raise ValueError(i18n("没有找到可处理的音频文件"))
         requested_dtype = (
             _normalize_dml_model_dtype(request.get("model_dtype", "float32"))
             if use_dml
@@ -557,7 +561,9 @@ def _pymss_worker_main(request_path):
             done = max(0.0, float(done or 0))
             total = max(1.0, float(total or 1))
             done = min(done, total)
-            message = str(message or "正在处理音频")
+            if not message or message == "Processing audio":
+                message = i18n("正在处理音频")
+            message = str(message)
             now = time.monotonic()
             is_edge = done <= 0 or done >= total
             context_changed = (
@@ -607,7 +613,7 @@ def _pymss_worker_main(request_path):
             _worker_emit(
                 {
                     "event": "status",
-                    "message": "%s 模型已加载 | 参数精度 %s"
+                    "message": i18n("%s 模型已加载 | 参数精度 %s")
                     % (device_label, batch.model_dtype.upper()),
                     "model_dtype": batch.model_dtype,
                 }
@@ -625,21 +631,21 @@ def _pymss_worker_main(request_path):
                         "file_index": file_index,
                         "file_count": file_count,
                         "path": input_path,
-                        "message": "[%s/%s] 开始处理 %s"
+                        "message": i18n("[%s/%s] 开始处理 %s")
                         % (file_index, file_count, os.path.basename(input_path)),
                     }
                 )
                 try:
                     result = batch.separate_file(input_path)
                     if use_dml:
-                        message = "%s -> 成功 | %s | 推理 %.2fs | 编码 %.2fs" % (
+                        message = i18n("%s -> 成功 | %s | 推理 %.2fs | 编码 %.2fs") % (
                             os.path.basename(input_path),
                             batch.model_dtype.upper(),
                             result["inference_seconds"],
                             result["encode_seconds"],
                         )
                     else:
-                        message = "%s -> 成功 | 推理 %.2fs | 编码 %.2fs" % (
+                        message = i18n("%s -> 成功 | 推理 %.2fs | 编码 %.2fs") % (
                             os.path.basename(input_path),
                             result["inference_seconds"],
                             result["encode_seconds"],
@@ -666,7 +672,7 @@ def _pymss_worker_main(request_path):
                         _worker_emit(
                             {
                                 "event": "retry_fp32",
-                                "message": "DirectML FP16 路径不兼容，准备改用 FP32",
+                                "message": i18n("DirectML FP16 不兼容，准备改用 FP32"),
                                 "detail": traceback.format_exc(),
                                 "file_index": file_index,
                                 "file_count": file_count,
@@ -681,8 +687,8 @@ def _pymss_worker_main(request_path):
                             "file_index": file_index,
                             "file_count": file_count,
                             "path": input_path,
-                            "message": "%s -> 失败\n%s"
-                            % (os.path.basename(input_path), traceback.format_exc()),
+                            "message": "%s -> %s\n%s"
+                            % (os.path.basename(input_path), i18n("失败"), traceback.format_exc()),
                         }
                     )
 
@@ -705,8 +711,8 @@ def _pymss_worker_main(request_path):
             _worker_emit(
                 {
                     "event": "fatal",
-                    "message": "%s子进程失败\n%s"
-                    % ("DML " if use_dml else "PyMSS ", traceback.format_exc()),
+                    "message": i18n("%s 子进程失败\n%s")
+                    % ("DirectML" if use_dml else "PyMSS", traceback.format_exc()),
                     "retry_fp32": retry_fp32,
                 }
             )
@@ -770,12 +776,12 @@ def _unregister_worker(task_id, process):
 def stop_pymss_separation():
     with PYMSS_WORKER_STATE_LOCK:
         if not PYMSS_WORKER_STATE["active"]:
-            return "当前没有正在运行的 PyMSS 任务。"
+            return i18n("当前没有正在运行的 PyMSS 任务。")
         PYMSS_WORKER_STATE["stop_requested"] = True
         process = PYMSS_WORKER_STATE["process"]
     if process is not None:
         kill_process_tree(process, "PyMSS", logger)
-    return "已请求停止 PyMSS 分离任务。"
+    return i18n("已请求停止 PyMSS 分离任务。")
 
 
 def _read_worker_log(path, limit=12000):
@@ -819,7 +825,7 @@ def _pymss_worker_events(
     if _pymss_task_stop_requested(task_id):
         yield {
             "event": "cancelled",
-            "message": "PyMSS 分离任务已停止。",
+            "message": i18n("PyMSS 分离任务已停止。"),
             "file_count": len(input_paths),
         }
         return
@@ -943,7 +949,7 @@ def _pymss_worker_events(
         if cancel_requested:
             yield {
                 "event": "cancelled",
-                "message": "PyMSS 分离任务已停止。",
+                "message": i18n("PyMSS 分离任务已停止。"),
                 "file_count": len(input_paths),
             }
             return
@@ -963,7 +969,7 @@ def _pymss_worker_events(
                     else "stdout:\n%s" % noise
                 )
             raise RuntimeError(
-                "PyMSS worker exited unexpectedly (code=%s)%s"
+                i18n("PyMSS 子进程意外退出（返回码：%s）%s")
                 % (return_code, "\n%s" % detail if detail else "")
             )
 
@@ -992,11 +998,11 @@ def pymss_separate(
         spec = resolve_model(model_name)
         input_paths = collect_input_paths(inp_root, paths)
         if not input_paths:
-            raise ValueError("没有找到可处理的音频文件")
+            raise ValueError(i18n("没有找到可处理的音频文件"))
 
         task_id = _begin_pymss_task()
         if task_id is None:
-            message = "已有 PyMSS 分离任务正在运行，请先停止当前任务。"
+            message = i18n("已有 PyMSS 分离任务正在运行，请先停止当前任务。")
             infos.append(message)
             notify({"event": "busy", "message": message})
             yield "\n".join(infos)
@@ -1004,11 +1010,11 @@ def pymss_separate(
 
         device_type = torch.device(config.device).type
         use_dml = device_type == "privateuseone"
-        infos.append("%s | %s | 正在加载模型" % (spec.label, spec.model_id))
+        infos.append("%s | %s | %s" % (i18n(spec.label), spec.model_id, i18n("正在加载模型")))
         notify(
             {
                 "event": "preparing",
-                "message": "正在启动 PyMSS 模型子进程",
+                "message": i18n("正在启动 PyMSS 模型子进程"),
                 "file_count": len(input_paths),
             }
         )
@@ -1025,7 +1031,7 @@ def pymss_separate(
             if _pymss_task_stop_requested(task_id):
                 event = {
                     "event": "cancelled",
-                    "message": "PyMSS 分离任务已停止。",
+                    "message": i18n("PyMSS 分离任务已停止。"),
                     "file_count": len(input_paths),
                 }
                 notify(event)
@@ -1034,7 +1040,7 @@ def pymss_separate(
                 return
 
             if use_dml:
-                attempt_message = "DirectML 正在尝试参数精度 %s" % model_dtype.upper()
+                attempt_message = i18n("DirectML 正在尝试参数精度 %s") % model_dtype.upper()
                 infos.append(attempt_message)
                 logger.info(attempt_message)
                 notify(
@@ -1081,10 +1087,9 @@ def pymss_separate(
                         return
             except DMLFP16Fallback:
                 DML_FP16_DISABLED_MODEL_TYPES.add(spec.model_type)
-                retry_message = (
-                    "本机 DirectML 的 %s FP16 路径已降级；当前任务改用全新 FP32 子进程重试"
-                    % spec.model_type
-                )
+                retry_message = i18n(
+                    "DirectML 已停用 %s 的 FP16 模式，正在新子进程中使用 FP32 重试"
+                ) % spec.model_type
                 infos.append(retry_message)
                 logger.warning(retry_message)
                 notify(
@@ -1101,12 +1106,12 @@ def pymss_separate(
             break
     except Exception:
         if task_id is not None and _pymss_task_stop_requested(task_id):
-            message = "PyMSS 分离任务已停止。"
+            message = i18n("PyMSS 分离任务已停止。")
             infos.append(message)
             notify({"event": "cancelled", "message": message})
         else:
             detail = traceback.format_exc()
-            infos.append("失败\n%s" % detail)
+            infos.append("%s\n%s" % (i18n("失败"), detail))
             logger.error("PyMSS separation failed\n%s", detail)
             notify({"event": "fatal", "message": detail})
     finally:

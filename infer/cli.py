@@ -14,12 +14,14 @@ warnings.filterwarnings(
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if not __package__:
+    sys.path.insert(0, str(PROJECT_ROOT))
 os.chdir(PROJECT_ROOT)
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+os.environ.setdefault("OMP_WAIT_POLICY", "PASSIVE")
 os.environ.setdefault("weight_root", str(PROJECT_ROOT / "assets" / "weights"))
 os.environ.setdefault("index_root", str(PROJECT_ROOT / "logs"))
 os.environ.setdefault("outside_index_root", str(PROJECT_ROOT / "assets" / "indices"))
-os.environ.setdefault("rmvpe_root", str(PROJECT_ROOT / "assets" / "rmvpe"))
 
 AUDIO_EXTENSIONS = {
     ".wav",
@@ -56,9 +58,6 @@ def build_parser():
     )
     parser.add_argument("--pitch", type=int, default=0, help="Pitch shift in semitones.")
     parser.add_argument(
-        "--f0-method", choices=["pm", "rmvpe"], default="rmvpe"
-    )
-    parser.add_argument(
         "--index",
         help="Explicit added index path. The matching speaker index is selected automatically when omitted.",
     )
@@ -73,6 +72,11 @@ def build_parser():
         "--recursive", action="store_true", help="Scan input subdirectories."
     )
     parser.add_argument("--overwrite", action="store_true")
+    parser.add_argument(
+        "--low-vram",
+        action="store_true",
+        help="Decode on CPU and run pitch extraction and synthesis in shorter chunks.",
+    )
     return parser
 
 
@@ -273,12 +277,12 @@ def main(argv=None):
             speaker_id,
             str(input_path),
             args.pitch,
-            args.f0_method,
             index_path,
             args.index_rate,
             args.resample_sr,
             args.rms_mix_rate,
             args.protect,
+            low_vram=args.low_vram,
         )
         print(status)
         if not result or result[0] is None or result[1] is None:

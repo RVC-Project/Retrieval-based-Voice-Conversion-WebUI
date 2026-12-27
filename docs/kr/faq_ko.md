@@ -19,7 +19,7 @@ rvc_root/logs/실험명 아래에 저장된 pth는 추론에 사용하기 위한
 <br/>
 향후에는 weights/exp_name.pth와 logs/exp_name/added_xxx.index를 결합하여 weights/exp_name.zip으로 만들어 index 입력 단계를 생략할 예정입니다. 그러면 zip 파일을 공유하고 pth 파일은 공유하지 마세요. 단지 다른 기계에서 트레이닝을 계속하려는 경우에만 공유하세요. <br>
 <br/>
-logs 폴더 아래 수백 MB의 pth 파일을 weights 폴더에 복사/공유하여 강제로 추론에 사용하면 f0, tgt_sr 등의 키가 없다는 오류가 발생할 수 있습니다. ckpt 탭 아래에서 수동 또는 자동(로컬 logs에서 관련 정보를 찾을 수 있는 경우 자동)으로 음성, 대상 오디오 샘플링률 옵션을 선택한 후 ckpt 소형 모델을 추출해야 합니다(입력 경로에 G로 시작하는 경로를 입력). 추출 후 weights 폴더에 60MB 이상의 pth 파일이 생성되며, 음색 새로고침 후 사용할 수 있습니다. <br>
+추론하려면 ckpt 탭에서 G 파일을 선택해 소형 모델을 추출합니다. 샘플링 속도와 버전을 확인하세요. 음높이 가이드 여부는 자동으로 감지되며 모델은 `assets/weights/`에 저장됩니다.
 
 ## Q5:연결 오류
 
@@ -33,25 +33,9 @@ logs 폴더 아래 수백 MB의 pth 파일을 weights 폴더에 복사/공유하
 
 ## Q7:WebUI 없이 명령으로 트레이닝 및 추론하는 방법
 
-트레이닝 스크립트: <br>
-먼저 WebUI를 실행하여 데이터 세트 처리 및 트레이닝에 사용되는 명령줄을 메시지 창에서 확인할 수 있습니다. <br>
+학습, 오프라인 추론 및 실시간 변환에서 [AstraF0](https://github.com/KdaiP/AstraF0)로 음높이를 추출하며 CUDA 또는 CPU를 자동 선택합니다.
 
-추론 스크립트: <br>
-https://huggingface.co/lj1995/VoiceConversionWebUI/blob/main/myinfer.py <br>
-
-예제: <br>
-
-runtime\python.exe myinfer.py 0 "E:\codes\py39\RVC-beta\todo-songs\1111.wav" "E:\codes\py39\logs\mi-test\added_IVF677_Flat_nprobe_7.index" harvest "test.wav" "weights/mi-test.pth" 0.6 cuda:0 True <br>
-
-f0up_key=sys.argv[1] <br>
-input_path=sys.argv[2] <br>
-index_path=sys.argv[3] <br>
-f0method=sys.argv[4]#harvest 또는 pm <br>
-opt_path=sys.argv[5] <br>
-model_path=sys.argv[6] <br>
-index_rate=float(sys.argv[7]) <br>
-device=sys.argv[8] <br>
-is_half=bool(sys.argv[9]) <br>
+[CLI](../en/cli.md)
 
 ## Q8:Cuda 오류/Cuda 메모리 부족
 
@@ -86,8 +70,7 @@ index rate는 음색 유출 문제를 줄이거나 해결하는 데 사용됩니
 
 ## Q11: 추론시 GPU를 어떻게 선택하나요?
 
-config.py 파일에서 device cuda: 다음에 카드 번호를 선택합니다.
-카드 번호와 그래픽 카드의 매핑 관계는 트레이닝 탭의 그래픽 카드 정보란에서 볼 수 있습니다.
+RVC가 추론 장치를 자동으로 선택합니다. AstraF0는 같은 CUDA 장치를 사용하며, CUDA를 사용할 수 없으면 CPU에서 실행됩니다. HuBERT의 GPU 설정은 음높이 추출에 영향을 주지 않습니다.
 
 ## Q12: 트레이닝 중간에 저장된 pth를 어떻게 추론하나요?
 
@@ -102,7 +85,7 @@ ckpt 탭 하단에서 소형 모델을 추출합니다.
 
 프로세스가 너무 많이 열려 메모리가 폭발했습니다. 다음과 같은 방법으로 해결할 수 있습니다.
 
-1. "음높이 추출 및 데이터 처리에 사용되는 CPU 프로세스 수"를 적당히 낮춥니다.
+1. "데이터 전처리용 CPU 프로세스 수"를 줄입니다.
 2. 트레이닝 세트 오디오를 수동으로 잘라 너무 길지 않게 합니다.
 
 ## Q15: 트레이닝 도중 데이터를 어떻게 추가하나요?
@@ -127,4 +110,4 @@ wavs16k 폴더 아래에서 다른 파일들보다 크기가 현저히 작은 �
 
 ## Q18: RuntimeError: 텐서 a의 크기(24)가 비 단일 항목 차원 2에서 텐서 b(16)의 크기와 일치해야 합니다.
 
-트레이닝 도중에 샘플링 레이트를 변경해서는 안 됩니다. 변경해야 한다면 실험 이름을 변경하고 처음부터 트레이닝해야 합니다. 물론, 이전에 추출한 음높이와 특징(0/1/2/2b 폴더)을 복사하여 트레이닝 프로세스를 가속화할 수도 있습니다.
+샘플링 레이트를 변경할 경우 새 실험 이름으로 전처리와 특징 추출을 다시 실행하세요.

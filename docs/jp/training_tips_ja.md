@@ -8,7 +8,7 @@ GUIの訓練タブのstepに沿って説明します。
 ## step1 
 実験名の設定を行います。
 
-また、モデルに音高ガイド(ピッチ)を考慮させるかもここで設定できます。考慮させない場合はモデルは軽量になりますが、歌唱には向かなくなります。
+学習・オフライン推論・リアルタイム変換の音高抽出に [AstraF0](https://github.com/KdaiP/AstraF0) を使用し、CUDA または CPU を自動選択します。
 
 各実験のデータは`/logs/実験名/`に配置されます。
 
@@ -30,7 +30,7 @@ ffmpegでint16に変換した後、float32に変換し、-1 ~ 1の間に正規�
 
 ## step2b
 ### ピッチの抽出
-wavファイルからピッチ(音の高低)の情報を抽出します。parselmouthやpyworldに内蔵されている手法でピッチ情報(=f0)を抽出し、`/logs/実験名/2a_f0`に保存します。その後、ピッチ情報を対数で変換して1~255の整数に変換し、`/logs/実験名/2b-f0nsf`に保存します。
+AstraF0 で抽出した離散音高（1–255）を `2a_f0`、連続音高（Hz）を `2b-f0nsf` に保存します。
 
 ### feature_printの抽出
 HuBERTを用いてwavファイルを事前にembeddingに変換します。`/logs/実験名/1_16k_wavs`に保存したwavファイルを読み込み、HuBERTでwavファイルを256次元の特徴量に変換し、npy形式で`/logs/実験名/3_feature256`に保存します。
@@ -47,8 +47,7 @@ RVCではモデルの訓練を0からではなく、事前学習済みの重み�
 
 デフォルトでは
 
-- 音高ガイドを考慮する場合、`RVCのある場所/pretrained/f0G40k.pth`と`RVCのある場所/pretrained/f0D40k.pth`を読み込みます。
-- 音高ガイドを考慮しない場合、`RVCのある場所/pretrained/G40k.pth`と`RVCのある場所/pretrained/D40k.pth`を読み込みます。
+- V2 40 kHz: `assets/pretrained_v2/f0G40k.pth`, `assets/pretrained_v2/f0D40k.pth`
 
 学習時はsave_every_epochごとにモデルのパラメータが`logs/実験名/G_{}.pth`と`logs/実験名/D_{}.pth`に保存されますが、このパスを指定することで学習を再開したり、もしくは違う実験で学習したモデルの重みから学習を開始できます。
 

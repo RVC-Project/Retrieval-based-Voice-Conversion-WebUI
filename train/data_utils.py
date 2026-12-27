@@ -1,100 +1,121 @@
-import os
-import traceback
+from pathlib import Path
+import pickle
 import logging
 
 logger = logging.getLogger(__name__)
 
 import numpy as np
+import soundfile as sf
 import torch
 import torch.utils.data
 
 from train.mel_processing import spectrogram_torch
+from train.feature_cache import (
+    atomic_output,
+    file_stamp,
+    label_frames,
+    read_array,
+    require_current_features,
+)
 from train.utils import load_filepaths_and_text, load_wav_to_torch
 
 
-class TextAudioLoaderMultiNSFsid(torch.utils.data.Dataset):
-    """
-    1) loads audio, text pairs
-    2) normalizes text and converts them to sequences of integers
-    3) computes spectrograms from audio files.
-    """
-
-    def __init__(self, audiopaths_and_text, hparams):
+class _AudioDataset(torch.utils.data.Dataset):
+    def __init__(
+        self,
+        audiopaths_and_text,
+        hparams,
+        *,
+        segment_size=None,
+        feature_dim=None,
+        training_logger=None,
+    ):
         self.audiopaths_and_text = load_filepaths_and_text(audiopaths_and_text)
         self.max_wav_value = hparams.max_wav_value
         self.sampling_rate = hparams.sampling_rate
         self.filter_length = hparams.filter_length
         self.hop_length = hparams.hop_length
         self.win_length = hparams.win_length
-        self.sampling_rate = hparams.sampling_rate
-        self.min_text_len = getattr(hparams, "min_text_len", 1)
-        self.max_text_len = getattr(hparams, "max_text_len", 5000)
-        self._filter()
+        self.min_frames = max(1, (segment_size or self.hop_length) // self.hop_length)
+        self.feature_dim = feature_dim
+        self._filter(training_logger or logger)
 
-    def _filter(self):
-        """
-        Filter text & store spec lengths
-        """
-        # Store spectrogram lengths for Bucketing
-        # wav_length ~= file_size / (wav_channels * Bytes per dim) = file_size / (1 * 2)
-        # spec_length = wav_length // hop_length
-        audiopaths_and_text_new = []
-        lengths = []
+    def _filter(self, log):
+        # Bucket by usable frames regardless of WAV encoding. Measure repeated
+        # manifest entries once while preserving their training frequency.
+        rows, self.lengths = [], []
+        measured, active_sets = {}, {}
         for record in self.audiopaths_and_text:
-            audiopath, text, pitch, pitchf, dv = record[:5]
-            if self.min_text_len <= len(text) and len(text) <= self.max_text_len:
-                audiopaths_and_text_new.append([audiopath, text, pitch, pitchf, dv])
-                lengths.append(os.path.getsize(audiopath) // (3 * self.hop_length))
-        self.audiopaths_and_text = audiopaths_and_text_new
-        self.lengths = lengths
+            fields = record[: self.columns]
+            key = tuple(fields[:-1])
+            if key not in measured:
+                try:
+                    if len(fields) != self.columns:
+                        raise ValueError("Incomplete filelist entry")
+                    require_current_features(fields, active_sets)
+                    info = sf.info(fields[0])
+                    if info.samplerate != self.sampling_rate:
+                        raise ValueError(
+                            f"Expected {self.sampling_rate} Hz, got {info.samplerate}"
+                        )
+                    frames = info.frames // self.hop_length
+                    labels = [read_array(path) for path in fields[1:-1]]
+                    usable = min(
+                        frames,
+                        label_frames(*labels, frames=frames, dim=self.feature_dim),
+                    )
+                    if (
+                        usable < self.min_frames
+                        or info.frames <= (self.filter_length - self.hop_length) // 2
+                    ):
+                        raise ValueError(
+                            f"Too short: {usable} usable frames, need {self.min_frames}"
+                        )
+                    measured[key] = usable
+                except (
+                    ValueError,
+                    OSError,
+                    RuntimeError,
+                    EOFError,
+                    TypeError,
+                    OverflowError,
+                    SyntaxError,
+                ) as error:
+                    log.warning("Skipping %s: %s", fields[0], error)
+                    measured[key] = 0
+            if measured[key]:
+                rows.append(fields)
+                self.lengths.append(measured[key])
+        if not rows or not any(
+            Path(r[0]).stem not in ("mute32k", "mute40k", "mute48k")
+            or Path(r[0]).parent.parent.name != "mute"
+            for r in rows
+        ):
+            message = "No usable training clips. Check audio duration, sample rate and regenerate features."
+            log.error(message)
+            raise ValueError(message)
+        self.audiopaths_and_text = rows
 
     def get_sid(self, sid):
         sid = torch.LongTensor([int(sid)])
         return sid
 
-    def get_audio_text_pair(self, audiopath_and_text):
-        # separate filename and text
-        file = audiopath_and_text[0]
-        phone = audiopath_and_text[1]
-        pitch = audiopath_and_text[2]
-        pitchf = audiopath_and_text[3]
-        dv = audiopath_and_text[4]
-
-        phone, pitch, pitchf = self.get_labels(phone, pitch, pitchf)
-        spec, wav = self.get_audio(file)
-        dv = self.get_sid(dv)
-
-        len_phone = phone.size()[0]
-        len_spec = spec.size()[-1]
-        # print(123,phone.shape,pitch.shape,spec.shape)
-        if len_phone != len_spec:
-            len_min = min(len_phone, len_spec)
-            # amor
-            len_wav = len_min * self.hop_length
-
-            spec = spec[:, :len_min]
-            wav = wav[:, :len_wav]
-
-            phone = phone[:len_min, :]
-            pitch = pitch[:len_min]
-            pitchf = pitchf[:len_min]
-
-        return (spec, wav, phone, pitch, pitchf, dv)
-
-    def get_labels(self, phone, pitch, pitchf):
-        phone = np.load(phone)
-        phone = np.repeat(phone, 2, axis=0)
-        pitch = np.load(pitch)
-        pitchf = np.load(pitchf)
-        n_num = min(phone.shape[0], 900)  # DistributedBucketSampler
-        # print(234,phone.shape,pitch.shape)
-        phone = phone[:n_num, :]
-        pitch = pitch[:n_num]
-        pitchf = pitchf[:n_num]
-        phone = torch.FloatTensor(phone)
-        pitch = torch.LongTensor(pitch)
-        pitchf = torch.FloatTensor(pitchf)
-        return phone, pitch, pitchf
+    def get_audio_text_pair(self, row):
+        spec, wav = self.get_audio(row[0])
+        labels = self.get_labels(*row[1:-1])
+        if torch.is_tensor(labels):
+            labels = (labels,)
+        length = min(
+            spec.size(-1), wav.size(-1) // self.hop_length, *(len(t) for t in labels)
+        )
+        if length < self.min_frames:
+            raise ValueError(f"{row[0]} changed during training: only {length} frames")
+        return (
+            spec[:, :length],
+            wav[:, : length * self.hop_length],
+            *(t[:length] for t in labels),
+            self.get_sid(row[-1]),
+        )
 
     def get_audio(self, filename):
         audio, sampling_rate = load_wav_to_torch(filename)
@@ -104,45 +125,73 @@ class TextAudioLoaderMultiNSFsid(torch.utils.data.Dataset):
                     sampling_rate, self.sampling_rate
                 )
             )
-        audio_norm = audio
-        #        audio_norm = audio / self.max_wav_value
-        #        audio_norm = audio / np.abs(audio).max()
-
-        audio_norm = audio_norm.unsqueeze(0)
-        spec_filename = filename.replace(".wav", ".spec.pt")
-        if os.path.exists(spec_filename):
+        wav = audio.unsqueeze(0)
+        path = Path(filename).with_suffix(".spec.pt")
+        signature = [
+            file_stamp(filename),
+            sampling_rate,
+            self.filter_length,
+            self.hop_length,
+            self.win_length,
+        ]
+        if path.is_file():
             try:
-                spec = torch.load(spec_filename)
-            except:
-                logger.warning("%s %s", spec_filename, traceback.format_exc())
-                spec = spectrogram_torch(
-                    audio_norm,
-                    self.filter_length,
-                    self.sampling_rate,
-                    self.hop_length,
-                    self.win_length,
-                    center=False,
-                )
-                spec = torch.squeeze(spec, 0)
-                torch.save(spec, spec_filename, _use_new_zipfile_serialization=False)
-        else:
-            spec = spectrogram_torch(
-                audio_norm,
-                self.filter_length,
-                self.sampling_rate,
-                self.hop_length,
-                self.win_length,
-                center=False,
-            )
-            spec = torch.squeeze(spec, 0)
-            torch.save(spec, spec_filename, _use_new_zipfile_serialization=False)
-        return spec, audio_norm
+                spec = torch.load(path, map_location="cpu", weights_only=True)
+                shape = (self.filter_length // 2 + 1, len(audio) // self.hop_length)
+                if (
+                    torch.is_tensor(spec)
+                    and getattr(spec, "rvc_source", None) == signature
+                    and spec.shape == shape
+                    and spec.dtype == wav.dtype
+                    and torch.isfinite(spec).all()
+                ):
+                    return spec, wav
+            except (
+                OSError,
+                EOFError,
+                ValueError,
+                RuntimeError,
+                IndexError,
+                KeyError,
+                pickle.UnpicklingError,
+                TypeError,
+            ) as error:
+                logger.warning("Rebuilding %s: %s", path, error)
+        spec = spectrogram_torch(
+            wav,
+            self.filter_length,
+            sampling_rate,
+            self.hop_length,
+            self.win_length,
+            center=False,
+        ).squeeze(0)
+        # Keep .spec.pt a tensor so existing readers can still slice it directly.
+        spec.rvc_source = signature
+        try:
+            with atomic_output(path) as tmp, tmp.open("wb") as stream:
+                torch.save(spec, stream)
+        except PermissionError as error:
+            # Windows workers can briefly hold the same repeated clip open.
+            logger.warning("Using in-memory spectrogram for %s: %s", path, error)
+        return spec, wav
 
     def __getitem__(self, index):
         return self.get_audio_text_pair(self.audiopaths_and_text[index])
 
     def __len__(self):
         return len(self.audiopaths_and_text)
+
+
+class TextAudioLoaderMultiNSFsid(_AudioDataset):
+    columns = 5
+
+    def get_labels(self, phone, pitch, pitchf):
+        features = np.repeat(read_array(phone)[:450], 2, axis=0)
+        return (
+            torch.from_numpy(features).float(),
+            torch.from_numpy(read_array(pitch)[:900]).long(),
+            torch.from_numpy(read_array(pitchf)[:900]).float(),
+        )
 
 
 class TextAudioCollateMultiNSFsid:
@@ -221,121 +270,11 @@ class TextAudioCollateMultiNSFsid:
         )
 
 
-class TextAudioLoader(torch.utils.data.Dataset):
-    """
-    1) loads audio, text pairs
-    2) normalizes text and converts them to sequences of integers
-    3) computes spectrograms from audio files.
-    """
-
-    def __init__(self, audiopaths_and_text, hparams):
-        self.audiopaths_and_text = load_filepaths_and_text(audiopaths_and_text)
-        self.max_wav_value = hparams.max_wav_value
-        self.sampling_rate = hparams.sampling_rate
-        self.filter_length = hparams.filter_length
-        self.hop_length = hparams.hop_length
-        self.win_length = hparams.win_length
-        self.sampling_rate = hparams.sampling_rate
-        self.min_text_len = getattr(hparams, "min_text_len", 1)
-        self.max_text_len = getattr(hparams, "max_text_len", 5000)
-        self._filter()
-
-    def _filter(self):
-        """
-        Filter text & store spec lengths
-        """
-        # Store spectrogram lengths for Bucketing
-        # wav_length ~= file_size / (wav_channels * Bytes per dim) = file_size / (1 * 2)
-        # spec_length = wav_length // hop_length
-        audiopaths_and_text_new = []
-        lengths = []
-        for record in self.audiopaths_and_text:
-            audiopath, text, dv = record[:3]
-            if self.min_text_len <= len(text) and len(text) <= self.max_text_len:
-                audiopaths_and_text_new.append([audiopath, text, dv])
-                lengths.append(os.path.getsize(audiopath) // (3 * self.hop_length))
-        self.audiopaths_and_text = audiopaths_and_text_new
-        self.lengths = lengths
-
-    def get_sid(self, sid):
-        sid = torch.LongTensor([int(sid)])
-        return sid
-
-    def get_audio_text_pair(self, audiopath_and_text):
-        # separate filename and text
-        file = audiopath_and_text[0]
-        phone = audiopath_and_text[1]
-        dv = audiopath_and_text[2]
-
-        phone = self.get_labels(phone)
-        spec, wav = self.get_audio(file)
-        dv = self.get_sid(dv)
-
-        len_phone = phone.size()[0]
-        len_spec = spec.size()[-1]
-        if len_phone != len_spec:
-            len_min = min(len_phone, len_spec)
-            len_wav = len_min * self.hop_length
-            spec = spec[:, :len_min]
-            wav = wav[:, :len_wav]
-            phone = phone[:len_min, :]
-        return (spec, wav, phone, dv)
+class TextAudioLoader(_AudioDataset):
+    columns = 3
 
     def get_labels(self, phone):
-        phone = np.load(phone)
-        phone = np.repeat(phone, 2, axis=0)
-        n_num = min(phone.shape[0], 900)  # DistributedBucketSampler
-        phone = phone[:n_num, :]
-        phone = torch.FloatTensor(phone)
-        return phone
-
-    def get_audio(self, filename):
-        audio, sampling_rate = load_wav_to_torch(filename)
-        if sampling_rate != self.sampling_rate:
-            raise ValueError(
-                "{} SR doesn't match target {} SR".format(
-                    sampling_rate, self.sampling_rate
-                )
-            )
-        audio_norm = audio
-        #        audio_norm = audio / self.max_wav_value
-        #        audio_norm = audio / np.abs(audio).max()
-
-        audio_norm = audio_norm.unsqueeze(0)
-        spec_filename = filename.replace(".wav", ".spec.pt")
-        if os.path.exists(spec_filename):
-            try:
-                spec = torch.load(spec_filename)
-            except:
-                logger.warning("%s %s", spec_filename, traceback.format_exc())
-                spec = spectrogram_torch(
-                    audio_norm,
-                    self.filter_length,
-                    self.sampling_rate,
-                    self.hop_length,
-                    self.win_length,
-                    center=False,
-                )
-                spec = torch.squeeze(spec, 0)
-                torch.save(spec, spec_filename, _use_new_zipfile_serialization=False)
-        else:
-            spec = spectrogram_torch(
-                audio_norm,
-                self.filter_length,
-                self.sampling_rate,
-                self.hop_length,
-                self.win_length,
-                center=False,
-            )
-            spec = torch.squeeze(spec, 0)
-            torch.save(spec, spec_filename, _use_new_zipfile_serialization=False)
-        return spec, audio_norm
-
-    def __getitem__(self, index):
-        return self.get_audio_text_pair(self.audiopaths_and_text[index])
-
-    def __len__(self):
-        return len(self.audiopaths_and_text)
+        return torch.from_numpy(np.repeat(read_array(phone)[:450], 2, axis=0)).float()
 
 
 class TextAudioCollate:

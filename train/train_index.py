@@ -4,6 +4,15 @@ import sys
 import traceback
 import glob
 import json
+from pathlib import Path
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from train.cli_args import index_args
+
+args = index_args()
+from train.feature_cache import FeatureCache, read_array, source_wavs
 
 import faiss
 import numpy as np
@@ -15,11 +24,11 @@ from tools.progress import should_report
 i18n = I18nAuto()
 
 
-exp_name = sys.argv[1]
-version = sys.argv[2]
-outside_index_root = sys.argv[3]
-n_cpu = int(sys.argv[4])
-index_mode = sys.argv[5] if len(sys.argv) > 5 else "auto"
+exp_name = args.experiment
+version = args.version
+outside_index_root = args.output
+n_cpu = args.workers
+index_mode = args.mode
 exp_dir = os.path.join("logs", exp_name)
 feature_dir = os.path.join(
     exp_dir, "3_feature256" if version == "v1" else "3_feature768"
@@ -92,7 +101,7 @@ manifest_path = os.path.join(exp_dir, "multispeaker_manifest.json")
 manifest_by_key = {}
 if index_mode != "single" and os.path.isfile(manifest_path):
     try:
-        with open(manifest_path, "r", encoding="utf8") as file:
+        with open(manifest_path, "r", encoding="utf-8-sig") as file:
             manifest = json.load(file)
         entries = manifest.get("entries", []) if isinstance(manifest, dict) else []
         manifest_by_key = {
@@ -102,11 +111,12 @@ if index_mode != "single" and os.path.isfile(manifest_path):
     except (KeyError, TypeError, ValueError, OSError, json.JSONDecodeError):
         manifest_by_key = {}
 
-feature_paths = [
-    os.path.join(feature_dir, name)
-    for name in sorted(os.listdir(feature_dir))
-    if name.lower().endswith(".npy")
-]
+if (Path(exp_dir) / '1_16k_wavs').is_dir():
+    caches = (FeatureCache(wav, version) for wav in source_wavs(exp_dir))
+    feature_paths = [str(c.paths[0]) for c in caches if c.current(legacy=True)]
+else:
+    # Standalone indexing of previously exported features without their WAVs.
+    feature_paths = sorted(glob.glob(os.path.join(feature_dir, '*.npy')))
 feature_groups = {}
 if manifest_by_key:
     for path in feature_paths:
@@ -125,7 +135,7 @@ if not feature_groups or not any(feature_groups.values()):
 
 def train_one_speaker(speaker_id, paths):
     scope = lambda message: speaker_scope(message, speaker_id)
-    features = [np.load(path) for path in paths]
+    features = [read_array(path) for path in paths]
     big_npy = np.concatenate(features, 0)
     big_npy = big_npy[np.random.permutation(big_npy.shape[0])]
     suffix = "" if speaker_id is None else "_spkid%s" % speaker_id
@@ -152,6 +162,19 @@ def train_one_speaker(speaker_id, paths):
                 % (exp_name, exp_name, version, suffix),
             )
         )
+    last_change = max(os.stat(path).st_mtime_ns for path in paths)
+    active = Path(exp_dir) / ".rvc_cache" / "slices.json"
+    if active.exists():
+        last_change = max(last_change, active.stat().st_mtime_ns)
+    if args.force or (
+        existing_added_path and os.stat(existing_added_path).st_mtime_ns < last_change
+    ):
+        existing_added_path = existing_trained_path = ""
+    if (
+        existing_trained_path
+        and os.stat(existing_trained_path).st_mtime_ns < last_change
+    ):
+        existing_trained_path = ""
     if existing_added_path:
         if existing_trained_path:
             log(

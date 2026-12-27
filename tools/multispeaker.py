@@ -206,11 +206,11 @@ def write_manifest(exp_dir, manifest):
     return path
 
 
-def load_manifest(exp_dir):
-    path = os.path.join(exp_dir, "multispeaker_manifest.json")
+def load_manifest(exp_dir, path=None):
+    path = path or os.path.join(exp_dir, "multispeaker_manifest.json")
     if not os.path.isfile(path):
         raise ManifestError("多说话人训练集清单不存在，请先提交辅助清单或填写总文件夹")
-    with open(path, "r", encoding="utf8") as file:
+    with open(path, "r", encoding="utf-8-sig") as file:
         manifest = json.load(file)
     entries = manifest.get("entries") if isinstance(manifest, dict) else None
     if not isinstance(entries, list) or not entries:

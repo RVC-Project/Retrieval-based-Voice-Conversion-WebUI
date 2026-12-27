@@ -1,6 +1,7 @@
 def read_text(path, errors="strict", newline=None):
     last_error = None
-    for encoding in (None, "utf8", "gbk"):
+    # @LebedevIV (#2850): strip a Windows UTF-8 BOM before trying legacy encodings.
+    for encoding in ("utf-8-sig", None, "gbk"):
         try:
             kwargs = {"errors": "strict", "newline": newline}
             if encoding is not None:

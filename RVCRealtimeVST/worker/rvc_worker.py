@@ -89,6 +89,7 @@ class RVCStreamEngine:
         sys.path.insert(0, str(self.root))
         os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
         os.environ.setdefault("OMP_NUM_THREADS", "4")
+        os.environ.setdefault("OMP_WAIT_POLICY", "PASSIVE")
 
         import librosa
         import numpy as np
@@ -156,8 +157,12 @@ class RVCStreamEngine:
     def prewarm(self) -> None:
         phase = self.torch.arange(self.block_frame, device=self.config.device, dtype=self.torch.float32)
         probe = 0.05 * self.torch.sin(2 * self.np.pi * 220.0 * phase / self.sample_rate)
-        self.process(probe.cpu().numpy(), 12.0, 0.0, 0.0, 0.5, -60.0, 0)
-        if self.torch.device(self.config.device).type == "cuda":
+        samples = probe.cpu().numpy()
+        device_type = self.torch.device(self.config.device).type
+        # DirectML can still stall for the first few blocks after model loading.
+        for _ in range(3 if device_type == "privateuseone" else 1):
+            self.process(samples, 12.0, 0.0, 0.0, 0.5, -60.0)
+        if device_type == "cuda":
             self.torch.cuda.synchronize(self.config.device)
 
         self.input_wav.zero_()
@@ -170,7 +175,7 @@ class RVCStreamEngine:
             self.rvc.cache_pitchf.zero_()
 
     def process(self, audio, pitch: float, formant: float, index_rate: float,
-                rms_mix: float, threshold: float, f0_method: int):
+                rms_mix: float, threshold: float):
         np = self.np
         torch = self.torch
         F = self.F
@@ -211,13 +216,11 @@ class RVCStreamEngine:
         )[160:]
         self.input_wav_res[-self.block_frame_16k:] = resampled[-self.block_frame_16k:]
 
-        method = ("rmvpe", "fcpe", "pm")[max(0, min(2, int(f0_method)))]
         infer_wav = self.rvc.infer(
             self.input_wav_res,
             self.block_frame_16k,
             self.skip_head,
             self.return_length,
-            method,
         )
         if self.resampler2 is not None:
             infer_wav = self.run_cuda_graph(
@@ -263,13 +266,13 @@ def run(args: argparse.Namespace) -> int:
         response_event = WinEvent(args.response)
         if read_value(shared, 0, "I") != MAGIC or read_value(shared, 4, "I") != PROTOCOL_VERSION:
             raise RuntimeError("RVC VST protocol mismatch")
-        write_status(shared, STATUS_LOADING, "Loading Python and CUDA")
+        write_status(shared, STATUS_LOADING, "Loading Python and RVC")
         with open(args.config, "r", encoding="utf-8") as handle:
             cfg = json.load(handle)
         # RVC's Config parses process-wide CLI flags intended for its WebUI.
         sys.argv = [sys.argv[0]]
         engine = RVCStreamEngine(cfg)
-        write_status(shared, STATUS_LOADING, "Prewarming CUDA and F0")
+        write_status(shared, STATUS_LOADING, "Prewarming RVC and AstraF0")
         engine.prewarm()
         write_status(shared, STATUS_READY, f"Ready (actual CF {engine.effective_crossfade_ms:.0f} ms)")
 
@@ -300,7 +303,6 @@ def run(args: argparse.Namespace) -> int:
                 read_value(shared, 40, "f"),
                 read_value(shared, 44, "f"),
                 read_value(shared, 48, "f"),
-                read_value(shared, 64, "I"),
             )
             output_view[:frames] = processed
             write_value(shared, 56, "f", (time.perf_counter() - started) * 1000.0)

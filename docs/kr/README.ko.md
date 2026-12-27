@@ -54,7 +54,7 @@
 - 모델 융합을 통한 음색의 변조 가능 (ckpt 처리 탭->ckpt 병합 선택)
 - 사용하기 쉬운 WebUI (웹 인터페이스)
 - pymss/MSST 모델을 이용하여 목소리와 배경음악의 빠른 분리;
-- 최첨단 [음성 피치 추출 알고리즘 InterSpeech2023-RMVPE](#参考项目)을 사용하여 무성음 문제를 해결합니다. 효과는 최고(압도적)이며 crepe_full보다 더 빠르고 리소스 사용이 적음
+- 학습, 오프라인 추론 및 실시간 변환에서 [AstraF0](https://github.com/KdaiP/AstraF0)로 음높이를 추출하며 CUDA 또는 CPU를 자동 선택합니다.
 - A카드와 I카드 가속을 지원
 
 해당 프로젝트의 [데모 비디오](https://www.bilibili.com/video/BV1pm4y1z7Gm/)를 확인해보세요!
@@ -136,15 +136,17 @@ python -c "import torch; print('torch:', torch.__version__); print('cuda:', torc
 
 ## 모델 및 실행 디렉터리
 
-WebUI는 실행 디렉터리를 자동 생성합니다. [Hugging Face 모델 저장소](https://huggingface.co/lj1995/VoiceConversionWebUI/tree/main)에서 모델을 받고 다음 구조를 유지하세요.
+**소스에서 설치하는 경우:** [AstraF0 0.1.0 공식 가중치](https://raw.githubusercontent.com/KdaiP/AstraF0/f1b4d62dc9e71cae825133b83aad1dfa58d81478/astraf0/astraf0.pt)를 내려받아 프로젝트 루트의 `assets/astraf0.pt`에 저장하세요. Git 저장소에는 이 파일이 없습니다. RVC 배포 패키지에 이미 포함되어 있다면 이 단계를 건너뛰세요.
+
+WebUI는 실행 디렉터리를 자동 생성합니다. [Hugging Face 모델 저장소](https://huggingface.co/lj1995/VoiceConversionWebUI/tree/main)에서 나머지 모델을 받고 다음 구조를 유지하세요.
 
 ```text
 assets/
+├── astraf0.pt
 ├── hubert_base/
 │   ├── config.json
 │   ├── preprocessor_config.json
 │   └── pytorch_model.bin
-├── rmvpe/rmvpe.pt
 ├── pretrained/
 ├── pretrained_v2/
 ├── pymss_weights/
@@ -157,7 +159,7 @@ logs/
 assets/hubert_base/config.json
 assets/hubert_base/preprocessor_config.json
 assets/hubert_base/pytorch_model.bin
-assets/rmvpe/rmvpe.pt
+assets/astraf0.pt
 assets/pretrained/*.pth
 assets/pretrained_v2/*.pth
 assets/pymss_weights/*
@@ -174,8 +176,6 @@ python -m pip install --upgrade huggingface_hub
 # Required for inference and feature extraction
 hf download lj1995/VoiceConversionWebUI --revision main \
   --include "hubert_base/*" --local-dir assets
-hf download lj1995/VoiceConversionWebUI rmvpe.pt --revision main \
-  --local-dir assets/rmvpe
 
 # Required for v1/v2 training
 hf download lj1995/VoiceConversionWebUI --revision main \
@@ -187,13 +187,6 @@ python -m zipfile -e .model-downloads/mute.zip logs
 # Required only for pymss/MSST vocal separation
 hf download lj1995/VoiceConversionWebUI --revision main \
   --include "pymss_weights/*" --local-dir assets
-```
-
-Windows AMD/Intel DirectML 환경에는 다음 파일도 필요합니다.
-
-```bash
-hf download lj1995/VoiceConversionWebUI rmvpe.onnx --revision main \
-  --local-dir assets/rmvpe
 ```
 
 
@@ -228,8 +221,7 @@ python webui.py --noautoopen
 - [Ultimate Vocal Remover](https://github.com/Anjok07/ultimatevocalremovergui)
 - [pymss-project/pymss](https://github.com/pymss-project/pymss)
 - [audio-slicer](https://github.com/openvpi/audio-slicer)
-- [Vocal pitch extraction:RMVPE](https://github.com/Dream-High/RMVPE)
-  - 사전 훈련된 모델은 [yxlllc](https://github.com/yxlllc/RMVPE)와 [RVC-Boss](https://github.com/RVC-Boss)에 의해 훈련되고 테스트되었습니다.
+- [KdaiP/AstraF0](https://github.com/KdaiP/AstraF0) (MIT)
 
 ## 모든 기여자들의 노력에 감사드립니다
 

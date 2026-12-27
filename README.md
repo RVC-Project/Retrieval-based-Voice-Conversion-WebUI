@@ -49,7 +49,7 @@
 + 可以通过模型融合来改变音色(借助ckpt处理选项卡中的ckpt-merge)
 + 简单易用的网页界面
 + 可调用pymss/MSST模型来快速分离人声和伴奏
-+ 使用最先进的[人声音高提取算法InterSpeech2023-RMVPE](#参考项目)根绝哑音问题，速度快、资源占用小
++ 训练、离线推理和实时变声统一用 [AstraF0](https://github.com/KdaiP/AstraF0) 提取音高，自动选择 CUDA 或 CPU。
 + A卡/I卡使用 CPU 依赖方案；Windows 可使用 DirectML，Linux 使用 CPU
 
 点此查看我们的[演示视频](https://www.bilibili.com/video/BV1pm4y1z7Gm/) !
@@ -131,15 +131,23 @@ python -c "import torch; print('torch:', torch.__version__); print('cuda:', torc
 
 ## 模型与运行目录
 
-WebUI 会自动创建运行目录。模型请从 [Hugging Face 模型仓库](https://huggingface.co/lj1995/VoiceConversionWebUI/tree/main) 下载，并保持以下路径：
+**从源码安装：** 下载 [AstraF0 0.1.0 官方权重 astraf0.pt](https://raw.githubusercontent.com/KdaiP/AstraF0/f1b4d62dc9e71cae825133b83aad1dfa58d81478/astraf0/astraf0.pt)，保存为项目根目录下的 `assets/astraf0.pt`。Git 仓库不含此文件，整合包中已有该文件的用户可跳过。
+
+[AstraF0](https://github.com/KdaiP/AstraF0) 0.1.0 的推理代码和 MIT 许可位于 `infer/astraf0/`。训练特征提取、离线转换和实时变声共用 `assets/astraf0.pt`，对 16 kHz 单声道音频每 10 ms 提取一帧音高，用 `np.interp` 补齐无声段。无需另装 AstraF0、TorchCodec 或下载其他音高权重。
+
+音高提取优先使用 RVC 选中的 CUDA 设备，实时模式在支持时使用 CUDA Graph。没有可用 CUDA 或使用 DirectML 时，音高提取自动切换到 [Python CPU 实现](infer/astraf0_cpu/README.md)。它使用 PyTorch、Torchaudio、NumPy、SciPy、Numba 和 threadpoolctl，最多使用 4 个计算线程。首次编译可能需要几秒，之后可复用本机缓存。实时界面和 VST 会在启动时预热。优化路径不可用时自动回退到原版 PyTorch CPU。已有 AstraF0 0.1.0 音高缓存可继续使用。
+
+**从旧版升级：** 已训练的音色可直接推理，无音高引导的模型会自动跳过音高提取。继续训练原有的音高引导实验前，先执行一次“特征提取”，系统会自动更新失效的缓存。WebUI 新建的实验均使用音高引导；如果旧实验没有音高引导，请换新实验名训练。使用 VST 时请同步更新插件和配套的 [Python worker](RVCRealtimeVST/README.md)。
+
+WebUI 会自动创建运行目录。其余模型请从 [Hugging Face 模型仓库](https://huggingface.co/lj1995/VoiceConversionWebUI/tree/main) 下载，并保持以下路径：
 
 ```text
 assets/
+├── astraf0.pt
 ├── hubert_base/
 │   ├── config.json
 │   ├── preprocessor_config.json
 │   └── pytorch_model.bin
-├── rmvpe/rmvpe.pt
 ├── pretrained/
 ├── pretrained_v2/
 ├── pymss_weights/
@@ -152,7 +160,7 @@ logs/
 assets/hubert_base/config.json
 assets/hubert_base/preprocessor_config.json
 assets/hubert_base/pytorch_model.bin
-assets/rmvpe/rmvpe.pt
+assets/astraf0.pt
 assets/pretrained/*.pth
 assets/pretrained_v2/*.pth
 assets/pymss_weights/*
@@ -169,8 +177,6 @@ python -m pip install --upgrade huggingface_hub
 # Required for inference and feature extraction
 hf download lj1995/VoiceConversionWebUI --revision main \
   --include "hubert_base/*" --local-dir assets
-hf download lj1995/VoiceConversionWebUI rmvpe.pt --revision main \
-  --local-dir assets/rmvpe
 
 # Required for v1/v2 training
 hf download lj1995/VoiceConversionWebUI --revision main \
@@ -184,12 +190,27 @@ hf download lj1995/VoiceConversionWebUI --revision main \
   --include "pymss_weights/*" --local-dir assets
 ```
 
-仅 Windows AMD/Intel DirectML 环境还需要：
+### PyMSS DirectML 精度
 
-```bash
-hf download lj1995/VoiceConversionWebUI rmvpe.onnx --revision main \
-  --local-dir assets/rmvpe
+PyMSS 的 DirectML 模型参数精度默认为 `auto`：BS-Roformer 与
+Mel-Band-Roformer 会先在独立子进程中尝试原生 FP16 权重；若当前显卡、
+驱动或算子路径不兼容，当前子进程会先退出，再用全新的 FP32 子进程重试。
+该设置只影响 PyMSS 分离，不会改变 RVC 推理的全局精度。
+
+可在启动 WebUI 前设置 `PYMSS_DML_MODEL_DTYPE`：
+
+```bat
+rem 默认：FP16 优先，不兼容时回退 FP32
+set PYMSS_DML_MODEL_DTYPE=auto
+
+rem 始终使用 FP32，兼容性优先
+set PYMSS_DML_MODEL_DTYPE=float32
+
+rem 始终使用 FP16，不执行自动回退
+set PYMSS_DML_MODEL_DTYPE=float16
 ```
+
+FP16 显存不足时不会自动改用占用更高的 FP32；界面会直接报告该错误。
 
 ### FFmpeg
 
@@ -223,8 +244,7 @@ python webui.py --noautoopen
 + [Ultimate Vocal Remover](https://github.com/Anjok07/ultimatevocalremovergui)
 + [pymss-project/pymss](https://github.com/pymss-project/pymss)
 + [audio-slicer](https://github.com/openvpi/audio-slicer)
-+ [Vocal pitch extraction:RMVPE](https://github.com/Dream-High/RMVPE)
-  + The pretrained model is trained and tested by [yxlllc](https://github.com/yxlllc/RMVPE) and [RVC-Boss](https://github.com/RVC-Boss).
++ [KdaiP/AstraF0](https://github.com/KdaiP/AstraF0) (MIT)
 
 ## 感谢所有贡献者作出的努力
 <a href="https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI/graphs/contributors" target="_blank">

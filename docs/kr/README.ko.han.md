@@ -35,6 +35,7 @@
 + 모델融合을通한 音色의 變調可能 (ckpt處理탭->ckpt混合選擇);
 + 使用하기 쉬운 WebUI (웹 使用者인터페이스);
 + pymss/MSST 모델을 利用하여 목소리와 背景音樂의 빠른 分離;
++ 訓練, 오프라인 推論 및 實時間 變換에서 [AstraF0](https://github.com/KdaiP/AstraF0)로 音高를 抽出하며 CUDA 또는 CPU를 自動 選擇합니다.
 
 ## 環境의 準備
 
@@ -106,15 +107,17 @@ python -c "import torch; print('torch:', torch.__version__); print('cuda:', torc
 
 ## 모델과 運行 目錄
 
-WebUI는 運行 目錄를 자동 생성합니다. [Hugging Face 모델 저장소](https://huggingface.co/lj1995/VoiceConversionWebUI/tree/main)에서 모델을 받고 다음 구조를 유지하세요.
+**소스에서 設置하는 경우:** [AstraF0 0.1.0 公式 가중치](https://raw.githubusercontent.com/KdaiP/AstraF0/f1b4d62dc9e71cae825133b83aad1dfa58d81478/astraf0/astraf0.pt)를 내려받아 프로젝트 루트의 `assets/astraf0.pt`에 저장하세요. Git 저장소에는 이 파일이 없습니다. RVC 配布 패키지에 이미 包含되어 있다면 이 단계를 건너뛰세요.
+
+WebUI는 運行 目錄을 자동 생성합니다. [Hugging Face 모델 저장소](https://huggingface.co/lj1995/VoiceConversionWebUI/tree/main)에서 나머지 모델을 받고 다음 구조를 유지하세요.
 
 ```text
 assets/
+├── astraf0.pt
 ├── hubert_base/
 │   ├── config.json
 │   ├── preprocessor_config.json
 │   └── pytorch_model.bin
-├── rmvpe/rmvpe.pt
 ├── pretrained/
 ├── pretrained_v2/
 ├── pymss_weights/
@@ -127,7 +130,7 @@ logs/
 assets/hubert_base/config.json
 assets/hubert_base/preprocessor_config.json
 assets/hubert_base/pytorch_model.bin
-assets/rmvpe/rmvpe.pt
+assets/astraf0.pt
 assets/pretrained/*.pth
 assets/pretrained_v2/*.pth
 assets/pymss_weights/*
@@ -144,8 +147,6 @@ python -m pip install --upgrade huggingface_hub
 # Required for inference and feature extraction
 hf download lj1995/VoiceConversionWebUI --revision main \
   --include "hubert_base/*" --local-dir assets
-hf download lj1995/VoiceConversionWebUI rmvpe.pt --revision main \
-  --local-dir assets/rmvpe
 
 # Required for v1/v2 training
 hf download lj1995/VoiceConversionWebUI --revision main \
@@ -157,13 +158,6 @@ python -m zipfile -e .model-downloads/mute.zip logs
 # Required only for pymss/MSST vocal separation
 hf download lj1995/VoiceConversionWebUI --revision main \
   --include "pymss_weights/*" --local-dir assets
-```
-
-Windows AMD/Intel DirectML 환경에는 다음 파일도 필요합니다.
-
-```bash
-hf download lj1995/VoiceConversionWebUI rmvpe.onnx --revision main \
-  --local-dir assets/rmvpe
 ```
 
 
@@ -197,6 +191,7 @@ python webui.py --noautoopen
 + [Ultimate Vocal Remover](https://github.com/Anjok07/ultimatevocalremovergui)
 + [pymss-project/pymss](https://github.com/pymss-project/pymss)
 + [audio-slicer](https://github.com/openvpi/audio-slicer)
++ [KdaiP/AstraF0](https://github.com/KdaiP/AstraF0) (MIT)
 ## 모든寄與者분들의勞力에感謝드립니다
 
 <a href="https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI/graphs/contributors" target="_blank">

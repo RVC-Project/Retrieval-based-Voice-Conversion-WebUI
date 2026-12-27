@@ -1,5 +1,4 @@
 import os
-import sys
 import traceback
 import json
 from collections import OrderedDict
@@ -7,6 +6,7 @@ from collections import OrderedDict
 import torch
 
 from i18n.i18n import I18nAuto
+from infer.module.commons import has_pitch_embedding
 from tools.file_io import read_text
 
 i18n = I18nAuto()
@@ -28,7 +28,7 @@ def normalize_speaker_info(speaker_info):
     return sorted(result, key=lambda item: item["id"])
 
 
-def savee(ckpt, sr, if_f0, name, epoch, version, hps):
+def savee(ckpt, sr, name, epoch, version, hps):
     try:
         opt = OrderedDict()
         opt["weight"] = {}
@@ -58,7 +58,7 @@ def savee(ckpt, sr, if_f0, name, epoch, version, hps):
         ]
         opt["info"] = "%sepoch" % epoch
         opt["sr"] = sr
-        opt["f0"] = if_f0
+        opt["f0"] = has_pitch_embedding(opt["weight"])
         opt["version"] = version
         speaker_info = normalize_speaker_info(getattr(hps, "speaker_info", []))
         if speaker_info:
@@ -72,17 +72,18 @@ def savee(ckpt, sr, if_f0, name, epoch, version, hps):
 def show_info(path):
     try:
         a = torch.load(path, map_location="cpu")
+        weights = a.get("weight", a.get("model"))
         return i18n("模型信息：%s\n采样率：%s\n是否使用音高引导：%s\n版本：%s") % (
             a.get("info", "None"),
             a.get("sr", "None"),
-            a.get("f0", "None"),
+            has_pitch_embedding(weights) if weights is not None else a.get("f0", "None"),
             a.get("version", "None"),
         )
     except:
         return traceback.format_exc()
 
 
-def extract_small_model(path, name, sr, if_f0, info, version):
+def extract_small_model(path, name, sr, info, version):
     try:
         speaker_info = []
         config_path = os.path.join(os.path.dirname(os.path.abspath(path)), "config.json")
@@ -210,7 +211,7 @@ def extract_small_model(path, name, sr, if_f0, info, version):
         opt["info"] = info
         opt["version"] = version
         opt["sr"] = sr
-        opt["f0"] = int(if_f0)
+        opt["f0"] = has_pitch_embedding(opt["weight"])
         if speaker_info:
             opt["speaker_info"] = speaker_info
         torch.save(opt, "assets/weights/%s.pth" % name)
@@ -231,7 +232,7 @@ def change_info(path, info, name):
         return traceback.format_exc()
 
 
-def merge(path1, path2, alpha1, sr, f0, info, name, version):
+def merge(path1, path2, alpha1, sr, info, name, version):
     try:
 
         def extract(ckpt):
@@ -242,7 +243,7 @@ def merge(path1, path2, alpha1, sr, f0, info, name, version):
                 if "enc_q" in key:
                     continue
                 opt["weight"][key] = a[key]
-            return opt
+            return opt["weight"]
 
         ckpt1 = torch.load(path1, map_location="cpu")
         ckpt2 = torch.load(path2, map_location="cpu")
@@ -282,7 +283,7 @@ def merge(path1, path2, alpha1, sr, f0, info, name, version):
         elif(sr=="32k"):opt["config"] = [513, 32, 192, 192, 768, 2, 6, 3, 0, "1", [3, 7, 11], [[1, 3, 5], [1, 3, 5], [1, 3, 5]], [10, 4, 2, 2, 2], 512, [16, 16, 4, 4,4], 109, 256, 32000]
         """
         opt["sr"] = sr
-        opt["f0"] = 1 if f0 == i18n("是") else 0
+        opt["f0"] = has_pitch_embedding(opt["weight"])
         opt["version"] = version
         opt["info"] = info
         if speaker_info1 and speaker_info1 == speaker_info2:

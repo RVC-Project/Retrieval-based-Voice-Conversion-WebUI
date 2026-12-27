@@ -1,4 +1,5 @@
 import os
+import sys
 import logging
 import warnings
 
@@ -28,22 +29,18 @@ logger = logging.getLogger(__name__)
 
 import datetime
 
+if not __package__:
+    # Keep the legacy direct script usable without importing train.py as train.
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from train import utils
 
-hps = utils.get_hparams()
-os.environ["CUDA_VISIBLE_DEVICES"] = hps.gpus.replace("-", ",")
-n_gpus = len(hps.gpus.split("-"))
 from random import randint, shuffle
 
 import torch
 
-from configs.config import get_training_dtype
 from i18n.i18n import I18nAuto
 
 i18n = I18nAuto()
-
-training_dtype = get_training_dtype()
-training_is_half = training_dtype == torch.float16
 
 from torch.cuda.amp import GradScaler, autocast
 
@@ -67,19 +64,6 @@ from train.data_utils import (
     TextAudioLoader,
     TextAudioLoaderMultiNSFsid,
 )
-
-if hps.version == "v1":
-    from infer.module.models import MultiPeriodDiscriminator
-    from infer.module.models import SynthesizerTrnMs256NSFsid as RVC_Model_f0
-    from infer.module.models import (
-        SynthesizerTrnMs256NSFsid_nono as RVC_Model_nof0,
-    )
-else:
-    from infer.module.models import (
-        SynthesizerTrnMs768NSFsid as RVC_Model_f0,
-        SynthesizerTrnMs768NSFsid_nono as RVC_Model_nof0,
-        MultiPeriodDiscriminatorV2 as MultiPeriodDiscriminator,
-    )
 
 from train.losses import (
     discriminator_loss,
@@ -107,37 +91,31 @@ class EpochRecorder:
 
 
 def load_pretrained_generator(model, path):
-    target = model.module if hasattr(model, "module") else model
-    saved_state = torch.load(path, map_location="cpu")["model"]
-    current_state = target.state_dict()
-    embedding_key = "emb_g.weight"
-    if embedding_key in saved_state and embedding_key in current_state:
-        saved_embedding = saved_state[embedding_key]
-        current_embedding = current_state[embedding_key]
-        if saved_embedding.shape != current_embedding.shape:
-            compatible = (
-                saved_embedding.dim() == current_embedding.dim()
-                and saved_embedding.shape[1:] == current_embedding.shape[1:]
-            )
-            if compatible:
-                expanded = current_embedding.clone()
-                rows = min(saved_embedding.shape[0], current_embedding.shape[0])
-                expanded[:rows].copy_(saved_embedding[:rows])
-                saved_state[embedding_key] = expanded
+    target = getattr(model, "module", model)
+    saved_state = torch.load(path, map_location="cpu", weights_only=True)["model"]
+    utils.resize_speaker_embedding(target, saved_state)
     return target.load_state_dict(saved_state)
 
 
 def main():
+    # Spawned DataLoader workers import this module too. Only the launcher
+    # should parse the training CLI, select devices and inspect GPU precision.
+    hps = utils.get_hparams()
+    os.environ["CUDA_VISIBLE_DEVICES"] = hps.gpus.replace("-", ",")
+    from configs.config import get_training_dtype
+
+    training_dtype = get_training_dtype()
+    hps.training_is_half = training_dtype == torch.float16
     n_gpus = torch.cuda.device_count()
-    single_cuda = torch.cuda.is_available() and n_gpus == 1
 
     if n_gpus < 1:
-        # patch to unblock people without gpus. there is probably a better way.
         print(i18n("未检测到可用显卡，将使用CPU训练，耗时可能较长"))
         n_gpus = 1
     logger = utils.get_logger(hps.model_dir)
     logger.info(i18n("训练设备规则选择的精度：%s"), training_dtype)
-    if single_cuda:
+    # CPU training (including the DirectML package) needs no process group.
+    # Windows spawn would also lose the file handler used for WebUI progress.
+    if n_gpus == 1:
         run(0, 1, hps, logger, False)
         return
     os.environ["MASTER_ADDR"] = "localhost"
@@ -153,10 +131,23 @@ def main():
 
     for i in range(n_gpus):
         children[i].join()
+    if any(child.exitcode for child in children):
+        raise RuntimeError(f'Training worker failed: {[child.exitcode for child in children]}')
 
 
 def run(rank, n_gpus, hps, logger, use_ddp):
     global global_step
+    from infer.module import models
+
+    if hps.version == "v1":
+        RVC_Model_f0 = models.SynthesizerTrnMs256NSFsid
+        RVC_Model_nof0 = models.SynthesizerTrnMs256NSFsid_nono
+        MultiPeriodDiscriminator = models.MultiPeriodDiscriminator
+    else:
+        RVC_Model_f0 = models.SynthesizerTrnMs768NSFsid
+        RVC_Model_nof0 = models.SynthesizerTrnMs768NSFsid_nono
+        MultiPeriodDiscriminator = models.MultiPeriodDiscriminatorV2
+    training_is_half = hps.training_is_half
     if rank == 0:
         # logger = utils.get_logger(hps.model_dir)
         logger.info(hps)
@@ -172,15 +163,18 @@ def run(rank, n_gpus, hps, logger, use_ddp):
     if torch.cuda.is_available():
         torch.cuda.set_device(rank)
 
-    if hps.if_f0 == 1:
-        train_dataset = TextAudioLoaderMultiNSFsid(hps.data.training_files, hps.data)
-    else:
-        train_dataset = TextAudioLoader(hps.data.training_files, hps.data)
+    loader = TextAudioLoaderMultiNSFsid if hps.if_f0 == 1 else TextAudioLoader
+    train_dataset = loader(
+        hps.data.training_files,
+        hps.data,
+        segment_size=hps.train.segment_size,
+        feature_dim=256 if hps.version == "v1" else 768,
+        training_logger=logger,
+    )
     train_sampler = DistributedBucketSampler(
         train_dataset,
         hps.train.batch_size * n_gpus,
-        # [100, 200, 300, 400, 500, 600, 700, 800, 900, 1000, 1200,1400],  # 16s
-        [100, 200, 300, 400, 500, 600, 700, 800, 900],  # 16s
+        [0, 100, 200, 300, 400, 500, 600, 700, 800, 900],  # aligned frames, short clips filtered above
         num_replicas=n_gpus,
         rank=rank,
         shuffle=True,
@@ -243,22 +237,34 @@ def run(rank, n_gpus, hps, logger, use_ddp):
             net_g = DDP(net_g)
             net_d = DDP(net_d)
 
-    try:  # 如果能加载自动resume
-        _, _, _, epoch_str = utils.load_checkpoint(
-            utils.latest_checkpoint_path(hps.model_dir, "D_*.pth"), net_d, optim_d
-        )  # D多半加载没事
+    try:
+        pair = utils.latest_checkpoint_pair(hps.model_dir)
+        if pair:
+            generator_path, discriminator_path = pair
+            _, _, _, saved_epoch = utils.load_checkpoint(generator_path, net_g, optim_g)
+            utils.load_checkpoint(discriminator_path, net_d, optim_d)
+    except Exception:
+        logger.exception("Could not resume training from %s", hps.model_dir)
+        raise
+    if pair:
         if rank == 0:
             logger.info(i18n("已恢复判别器检查点"))
-        # _, _, _, epoch_str = utils.load_checkpoint(utils.latest_checkpoint_path(hps.model_dir, "G_*.pth"), net_g, optim_g,load_opt=0)
-        _, _, _, epoch_str = utils.load_checkpoint(
-            utils.latest_checkpoint_path(hps.model_dir, "G_*.pth"), net_g, optim_g
-        )
-        global_step = (epoch_str - 1) * len(train_loader)
-        # epoch_str = 1
-        # global_step = 0
-    except Exception:  # 如果首次不能加载，加载pretrain
-        # traceback.print_exc()
-        epoch_str = 1
+        # A checkpoint is saved after the last batch of the recorded epoch.
+        start_epoch = saved_epoch + 1
+        # Batch size and dataset length may have changed between runs.
+        global_step = int(generator_path.stem[2:])
+        if global_step == utils.LATEST_CHECKPOINT:
+            global_step = saved_epoch * len(train_loader)
+        if saved_epoch >= hps.total_epoch:
+            if rank == 0:
+                logger.info("Already trained %s/%s epochs", saved_epoch, hps.total_epoch)
+            return
+        # The speaker embedding can grow on resume, leaving a fresh optimizer.
+        for optimizer in (optim_g, optim_d):
+            for group in optimizer.param_groups:
+                group.setdefault("initial_lr", hps.train.learning_rate)
+    else:
+        start_epoch = 1
         global_step = 0
         if hps.pretrainG != "":
             if rank == 0:
@@ -267,30 +273,21 @@ def run(rank, n_gpus, hps, logger, use_ddp):
         if hps.pretrainD != "":
             if rank == 0:
                 logger.info(i18n("已加载判别器预训练模型：%s") % hps.pretrainD)
-            if hasattr(net_d, "module"):
-                logger.info(
-                    net_d.module.load_state_dict(
-                        torch.load(hps.pretrainD, map_location="cpu")["model"]
-                    )
-                )
-            else:
-                logger.info(
-                    net_d.load_state_dict(
-                        torch.load(hps.pretrainD, map_location="cpu")["model"]
-                    )
-                )
+            state = torch.load(hps.pretrainD, map_location="cpu", weights_only=True)
+            logger.info(getattr(net_d, "module", net_d).load_state_dict(state["model"]))
+            del state
 
     scheduler_g = torch.optim.lr_scheduler.ExponentialLR(
-        optim_g, gamma=hps.train.lr_decay, last_epoch=epoch_str - 2
+        optim_g, gamma=hps.train.lr_decay, last_epoch=start_epoch - 2
     )
     scheduler_d = torch.optim.lr_scheduler.ExponentialLR(
-        optim_d, gamma=hps.train.lr_decay, last_epoch=epoch_str - 2
+        optim_d, gamma=hps.train.lr_decay, last_epoch=start_epoch - 2
     )
 
     scaler = GradScaler(enabled=training_is_half)
 
     cache = []
-    for epoch in range(epoch_str, hps.train.epochs + 1):
+    for epoch in range(start_epoch, min(hps.train.epochs, hps.total_epoch) + 1):
         if rank == 0:
             train_and_evaluate(
                 rank,
@@ -326,6 +323,7 @@ def run(rank, n_gpus, hps, logger, use_ddp):
 def train_and_evaluate(
     rank, epoch, hps, nets, optims, schedulers, scaler, loaders, logger, writers, cache
 ):
+    training_is_half = hps.training_is_half
     net_g, net_d = nets
     optim_g, optim_d = optims
     train_loader, eval_loader = loaders
@@ -589,36 +587,14 @@ def train_and_evaluate(
     # /Run steps
 
     if epoch % hps.save_every_epoch == 0 and rank == 0:
-        if hps.if_latest == 0:
-            utils.save_checkpoint(
-                net_g,
-                optim_g,
-                hps.train.learning_rate,
-                epoch,
-                os.path.join(hps.model_dir, "G_{}.pth".format(global_step)),
-            )
-            utils.save_checkpoint(
-                net_d,
-                optim_d,
-                hps.train.learning_rate,
-                epoch,
-                os.path.join(hps.model_dir, "D_{}.pth".format(global_step)),
-            )
-        else:
-            utils.save_checkpoint(
-                net_g,
-                optim_g,
-                hps.train.learning_rate,
-                epoch,
-                os.path.join(hps.model_dir, "G_{}.pth".format(2333333)),
-            )
-            utils.save_checkpoint(
-                net_d,
-                optim_d,
-                hps.train.learning_rate,
-                epoch,
-                os.path.join(hps.model_dir, "D_{}.pth".format(2333333)),
-            )
+        utils.save_checkpoint_pair(
+            hps.model_dir,
+            utils.LATEST_CHECKPOINT if hps.if_latest else global_step,
+            epoch,
+            hps.train.learning_rate,
+            (net_g, optim_g),
+            (net_d, optim_d),
+        )
         if rank == 0 and hps.save_every_weights == "1":
             if hasattr(net_g, "module"):
                 ckpt = net_g.module.state_dict()
@@ -632,7 +608,6 @@ def train_and_evaluate(
                     savee(
                         ckpt,
                         hps.sample_rate,
-                        hps.if_f0,
                         hps.name + "_e%s_s%s" % (epoch, global_step),
                         epoch,
                         hps.version,
@@ -653,9 +628,7 @@ def train_and_evaluate(
         logger.info(
             i18n("正在保存最终检查点：%s")
             % (
-                savee(
-                    ckpt, hps.sample_rate, hps.if_f0, hps.name, epoch, hps.version, hps
-                )
+                savee(ckpt, hps.sample_rate, hps.name, epoch, hps.version, hps)
             )
         )
         sleep(1)

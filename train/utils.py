@@ -1,16 +1,15 @@
 import argparse
-import glob
 import json
 import logging
 import os
 import subprocess
 import sys
-import shutil
+from pathlib import Path
 
-import numpy as np
 import torch
-from scipy.io.wavfile import read
+import soundfile as sf
 from tools.file_io import read_text
+from train.feature_cache import atomic_output, uses_pitch_filelist
 
 MATPLOTLIB_FLAG = False
 
@@ -69,109 +68,69 @@ def load_checkpoint_d(checkpoint_path, combd, sbd, optimizer=None, load_opt=1):
     return model, optimizer, learning_rate, iteration
 
 
-# def load_checkpoint(checkpoint_path, model, optimizer=None):
-#   assert os.path.isfile(checkpoint_path)
-#   checkpoint_dict = torch.load(checkpoint_path, map_location='cpu')
-#   iteration = checkpoint_dict['iteration']
-#   learning_rate = checkpoint_dict['learning_rate']
-#   if optimizer is not None:
-#     optimizer.load_state_dict(checkpoint_dict['optimizer'])
-#   # print(1111)
-#   saved_state_dict = checkpoint_dict['model']
-#   # print(1111)
-#
-#   if hasattr(model, 'module'):
-#     state_dict = model.module.state_dict()
-#   else:
-#     state_dict = model.state_dict()
-#   new_state_dict= {}
-#   for k, v in state_dict.items():
-#     try:
-#       new_state_dict[k] = saved_state_dict[k]
-#     except:
-#       logger.info("%s is not in the checkpoint" % k)
-#       new_state_dict[k] = v
-#   if hasattr(model, 'module'):
-#     model.module.load_state_dict(new_state_dict)
-#   else:
-#     model.load_state_dict(new_state_dict)
-#   logger.info("Loaded checkpoint '{}' (epoch {})" .format(
-#     checkpoint_path, iteration))
-#   return model, optimizer, learning_rate, iteration
-def load_checkpoint(checkpoint_path, model, optimizer=None, load_opt=1):
-    assert os.path.isfile(checkpoint_path)
-    checkpoint_dict = torch.load(checkpoint_path, map_location="cpu")
+def resize_speaker_embedding(model, state):
+    """Keep existing speaker IDs when changing the number of speaker rows."""
+    key = "emb_g.weight"
+    saved = state.get(key)
+    if saved is None:
+        return False
+    current = model.state_dict().get(key)
+    if (
+        current is not None
+        and saved.shape != current.shape
+        and saved.shape[1:] == current.shape[1:]
+    ):
+        rows = min(saved.shape[0], current.shape[0])
+        state[key] = current.clone()
+        state[key][:rows].copy_(saved[:rows])
+        return True
+    return False
 
+
+def load_checkpoint(checkpoint_path, model, optimizer=None, load_opt=1):
+    checkpoint_dict = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
     saved_state_dict = checkpoint_dict["model"]
-    if hasattr(model, "module"):
-        state_dict = model.module.state_dict()
-    else:
-        state_dict = model.state_dict()
-    new_state_dict = {}
-    embedding_resized = False
-    for k, v in state_dict.items():  # 模型需要的shape
-        try:
-            new_state_dict[k] = saved_state_dict[k]
-            if saved_state_dict[k].shape != state_dict[k].shape:
-                if (
-                    k == "emb_g.weight"
-                    and saved_state_dict[k].dim() == state_dict[k].dim()
-                    and saved_state_dict[k].shape[1:] == state_dict[k].shape[1:]
-                ):
-                    new_state_dict[k] = v.clone()
-                    rows = min(saved_state_dict[k].shape[0], state_dict[k].shape[0])
-                    new_state_dict[k][:rows].copy_(saved_state_dict[k][:rows])
-                    embedding_resized = True
-                    continue
-                logger.warning(
-                    "shape-%s-mismatch|need-%s|get-%s",
-                    k,
-                    state_dict[k].shape,
-                    saved_state_dict[k].shape,
-                )  #
-                raise KeyError
-        except:
-            # logger.info(traceback.format_exc())
-            logger.info("%s is not in the checkpoint", k)  # pretrain缺失的
-            new_state_dict[k] = v  # 模型自带的随机值
-    if hasattr(model, "module"):
-        model.module.load_state_dict(new_state_dict, strict=False)
-    else:
-        model.load_state_dict(new_state_dict, strict=False)
-    logger.info("Loaded model weights")
+    target = getattr(model, "module", model)
+    embedding_resized = resize_speaker_embedding(target, saved_state_dict)
+    target.load_state_dict(saved_state_dict)
 
     iteration = checkpoint_dict["iteration"]
     learning_rate = checkpoint_dict["learning_rate"]
-    if (
-        optimizer is not None and load_opt == 1 and not embedding_resized
-    ):  ###加载不了，如果是空的的话，重新初始化，可能还会影响lr时间表的更新，因此在train文件最外围catch
-        #   try:
+    if optimizer is not None and load_opt == 1 and not embedding_resized:
         optimizer.load_state_dict(checkpoint_dict["optimizer"])
-    #   except:
-    #     traceback.print_exc()
     logger.info("Loaded checkpoint '{}' (epoch {})".format(checkpoint_path, iteration))
     return model, optimizer, learning_rate, iteration
 
 
-def save_checkpoint(model, optimizer, learning_rate, iteration, checkpoint_path):
+def save_checkpoint(
+    model, optimizer, learning_rate, iteration, checkpoint_path, *, output=None
+):
     logger.info(
         "Saving model and optimizer state at epoch {} to {}".format(
             iteration, checkpoint_path
         )
     )
-    if hasattr(model, "module"):
-        state_dict = model.module.state_dict()
-    else:
-        state_dict = model.state_dict()
     torch.save(
         {
-            "model": state_dict,
+            "model": getattr(model, "module", model).state_dict(),
             "iteration": iteration,
             "optimizer": optimizer.state_dict(),
             "learning_rate": learning_rate,
         },
-        checkpoint_path,
+        checkpoint_path if output is None else output,
     )
+
+
+def save_checkpoint_pair(root, step, epoch, learning_rate, generator, discriminator):
+    # Write both temporary files first, especially for the two fixed filenames
+    # used by "keep latest". A failed torch.save leaves the previous pair intact.
+    g_path = Path(root) / f"G_{step}.pth"
+    d_path = Path(root) / f"D_{step}.pth"
+    with atomic_output(g_path) as g_tmp, atomic_output(d_path) as d_tmp:
+        with g_tmp.open("wb") as output:
+            save_checkpoint(*generator, learning_rate, epoch, g_path, output=output)
+        with d_tmp.open("wb") as output:
+            save_checkpoint(*discriminator, learning_rate, epoch, d_path, output=output)
 
 
 def save_checkpoint_d(combd, sbd, optimizer, learning_rate, iteration, checkpoint_path):
@@ -219,12 +178,47 @@ def summarize(
         writer.add_audio(k, v, global_step, audio_sampling_rate)
 
 
-def latest_checkpoint_path(dir_path, regex="G_*.pth"):
-    f_list = glob.glob(os.path.join(dir_path, regex))
-    f_list.sort(key=lambda f: int("".join(filter(str.isdigit, f))))
-    x = f_list[-1]
-    logger.debug(x)
-    return x
+LATEST_CHECKPOINT = 2333333  # Fixed filename used by --if_latest, not a step.
+
+
+def latest_checkpoint_pair(dir_path):
+    # An interrupted save may leave only the new G file. Resume from the
+    # newest complete step instead of mixing its weights with an older D.
+    root = Path(dir_path)
+
+    def steps(prefix):
+        return {
+            p.stem[2:]
+            for p in root.glob(f"{prefix}_*.pth")
+            if p.stem[2:].isdecimal()
+        }
+
+    generators, discriminators = steps("G"), steps("D")
+    if not generators and not discriminators:
+        return None
+    common = generators & discriminators
+    # Switching between numbered and fixed filenames must not permanently
+    # favor G_2333333 over a newer numbered checkpoint. Compare saved epochs.
+    fixed = str(LATEST_CHECKPOINT)
+    normal = sorted(common - {fixed}, key=int, reverse=True)
+    candidates = ([fixed] if fixed in common else []) + normal
+    pairs = {}
+    opts = dict(map_location="meta", weights_only=True)
+    for step in candidates:
+        g, d = root / f"G_{step}.pth", root / f"D_{step}.pth"
+        # Older torch.save streams cannot be memory-mapped. Read both formats
+        # on the meta device so the optimizer tensors aren't kept in RAM.
+        epoch = torch.load(g, **opts)["iteration"]
+        if epoch == torch.load(d, **opts)["iteration"]:
+            pairs[epoch] = (g, d)
+            if step != fixed:
+                break
+    if pairs:
+        return pairs[max(pairs)]
+    raise FileNotFoundError(
+        f"No matching G/D pair in {root}. Restore both files from the same epoch "
+        "or start a new experiment."
+    )
 
 
 def figure_to_rgb_array(fig):
@@ -291,12 +285,16 @@ def plot_alignment_to_numpy(alignment, info=None):
 
 
 def load_wav_to_torch(full_path):
-    sampling_rate, data = read(full_path)
-    return torch.FloatTensor(data.astype(np.float32)), sampling_rate
+    # @LebedevIV (#2847): make both training loaders accept stereo WAVs.
+    # soundfile normalizes integer PCM and returns [samples, channels].
+    data, sampling_rate = sf.read(full_path, dtype="float32")
+    if data.ndim == 2:
+        data = data.mean(axis=1)
+    return torch.from_numpy(data), sampling_rate
 
 
 def load_filepaths_and_text(filename, split="|"):
-    return [line.strip().split(split) for line in read_text(filename).splitlines()]
+    return [line.strip().split(split) for line in read_text(filename).splitlines() if line.strip()]
 
 
 def get_hparams(init=True):
@@ -354,13 +352,6 @@ def get_hparams(init=True):
         "-v", "--version", type=str, required=True, help="model version"
     )
     parser.add_argument(
-        "-f0",
-        "--if_f0",
-        type=int,
-        required=True,
-        help="use f0 as one of the inputs of the model, 1 or 0",
-    )
-    parser.add_argument(
         "-l",
         "--if_latest",
         type=int,
@@ -393,11 +384,13 @@ def get_hparams(init=True):
     hparams.gpus = args.gpus
     hparams.train.batch_size = args.batch_size
     hparams.sample_rate = args.sample_rate
-    hparams.if_f0 = args.if_f0
+    # Older no-pitch experiments have just WAV | HuBERT | speaker [| name].
+    # Let their filelist select the matching model architecture on CLI resume.
+    hparams.data.training_files = "%s/filelist.txt" % experiment_dir
+    hparams.if_f0 = int(uses_pitch_filelist(hparams.data.training_files))
     hparams.if_latest = args.if_latest
     hparams.save_every_weights = args.save_every_weights
     hparams.if_cache_data_in_gpu = args.if_cache_data_in_gpu
-    hparams.data.training_files = "%s/filelist.txt" % experiment_dir
     return hparams
 
 

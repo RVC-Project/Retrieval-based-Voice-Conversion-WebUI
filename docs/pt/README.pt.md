@@ -43,7 +43,7 @@ Este repositório possui os seguintes recursos:
 + Suporta fusão de modelos para alterar timbres (usando guia de processamento ckpt-> mesclagem ckpt);
 + Interface Webui fácil de usar;
 + Use o modelo pymss/MSST para separar rapidamente vocais e instrumentos.
-+ Use o mais poderoso algoritmo de extração de voz de alta frequência [InterSpeech2023-RMVPE](#Credits) para evitar o problema de som mudo. Fornece os melhores resultados (significativamente) e é mais rápido, com consumo de recursos ainda menor que o Crepe_full.
++ O treinamento e a conversão offline ou em tempo real usam [AstraF0](https://github.com/KdaiP/AstraF0) com seleção automática entre CUDA e CPU.
 + Sistemas AMD/Intel usam as dependências de CPU; Windows pode usar DirectML e Linux usa CPU.
 
 ## Preparando o ambiente
@@ -123,15 +123,17 @@ Os três arquivos `requirments_*.txt` definem suas fontes no topo. Para usar fon
 
 ## Modelos e diretórios de execução
 
-O WebUI cria os diretórios de execução automaticamente. Baixe os modelos do [repositório de modelos Hugging Face](https://huggingface.co/lj1995/VoiceConversionWebUI/tree/main) e mantenha esta estrutura:
+**Instalação a partir do código-fonte:** baixe os [pesos oficiais do AstraF0 0.1.0](https://raw.githubusercontent.com/KdaiP/AstraF0/f1b4d62dc9e71cae825133b83aad1dfa58d81478/astraf0/astraf0.pt) e salve o arquivo como `assets/astraf0.pt` na raiz do projeto. O repositório Git não inclui esse arquivo. Pule esta etapa se o seu pacote do RVC já o incluir.
+
+O WebUI cria os diretórios de execução automaticamente. Baixe os demais modelos do [repositório de modelos Hugging Face](https://huggingface.co/lj1995/VoiceConversionWebUI/tree/main) e mantenha esta estrutura:
 
 ```text
 assets/
+├── astraf0.pt
 ├── hubert_base/
 │   ├── config.json
 │   ├── preprocessor_config.json
 │   └── pytorch_model.bin
-├── rmvpe/rmvpe.pt
 ├── pretrained/
 ├── pretrained_v2/
 ├── pymss_weights/
@@ -144,7 +146,7 @@ logs/
 assets/hubert_base/config.json
 assets/hubert_base/preprocessor_config.json
 assets/hubert_base/pytorch_model.bin
-assets/rmvpe/rmvpe.pt
+assets/astraf0.pt
 assets/pretrained/*.pth
 assets/pretrained_v2/*.pth
 assets/pymss_weights/*
@@ -161,8 +163,6 @@ python -m pip install --upgrade huggingface_hub
 # Required for inference and feature extraction
 hf download lj1995/VoiceConversionWebUI --revision main \
   --include "hubert_base/*" --local-dir assets
-hf download lj1995/VoiceConversionWebUI rmvpe.pt --revision main \
-  --local-dir assets/rmvpe
 
 # Required for v1/v2 training
 hf download lj1995/VoiceConversionWebUI --revision main \
@@ -174,13 +174,6 @@ python -m zipfile -e .model-downloads/mute.zip logs
 # Required only for pymss/MSST vocal separation
 hf download lj1995/VoiceConversionWebUI --revision main \
   --include "pymss_weights/*" --local-dir assets
-```
-
-Ambientes Windows AMD/Intel DirectML também precisam de:
-
-```bash
-hf download lj1995/VoiceConversionWebUI rmvpe.onnx --revision main \
-  --local-dir assets/rmvpe
 ```
 
 
@@ -214,8 +207,7 @@ A porta padrão é `7865`. Coloque modelos `.pth` em `assets/weights/` e arquivo
 + [Ultimate Vocal Remover](https://github.com/Anjok07/ultimatevocalremovergui)
 + [pymss-project/pymss](https://github.com/pymss-project/pymss)
 + [audio-slicer](https://github.com/openvpi/audio-slicer)
-+ [Vocal pitch extraction:RMVPE](https://github.com/Dream-High/RMVPE)
-  + The pretrained model is trained and tested by [yxlllc](https://github.com/yxlllc/RMVPE) and [RVC-Boss](https://github.com/RVC-Boss).
++ [KdaiP/AstraF0](https://github.com/KdaiP/AstraF0) (MIT)
 
 ## Thanks to all contributors for their efforts
 <a href="https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI/graphs/contributors" target="_blank">

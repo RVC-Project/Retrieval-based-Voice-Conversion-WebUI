@@ -1,42 +1,23 @@
-import multiprocessing
 import os
 import sys
-
-from scipy import signal
-
-inp_root = sys.argv[1]
-sr = int(sys.argv[2])
-n_p = int(sys.argv[3])
-exp_dir = sys.argv[4]
-noparallel = sys.argv[5] == "True"
-per = float(sys.argv[6])
-manifest_path = sys.argv[7] if len(sys.argv) > 7 else ""
 import traceback
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
 
-import librosa
-import numpy as np
-from scipy.io import wavfile
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-os.environ["RVC_AUDIO_FORCE_CPU"] = "1"
-from infer.audio import load_audio
-from train.dataset.slicer2 import Slicer
-from i18n.i18n import I18nAuto
+from train.cli_args import preprocess_args
+from tools.multispeaker import load_manifest
 from tools.progress import should_report
-from tools.multispeaker import ManifestError, load_manifest
-
-i18n = I18nAuto()
-
-f = open("%s/preprocess.log" % exp_dir, "a", encoding="utf8")
-
-
-def println(strr):
-    print(strr)
-    f.write("%s\n" % strr)
-    f.flush()
+from i18n.i18n import I18nAuto
 
 
 class PreProcess:
     def __init__(self, sr, exp_dir, per=3.7):
+        from scipy import signal
+        from train.dataset.slicer2 import Slicer
+
         self.slicer = Slicer(
             sr=sr,
             threshold=-42,
@@ -45,183 +26,129 @@ class PreProcess:
             hop_size=15,
             max_sil_kept=500,
         )
+        self.bh, self.ah = signal.butter(N=5, Wn=48, btype="high", fs=sr)
         self.sr = sr
-        self.bh, self.ah = signal.butter(N=5, Wn=48, btype="high", fs=self.sr)
         self.per = per
         self.overlap = 0.3
-        self.tail = self.per + self.overlap
-        self.max = 0.9
-        self.alpha = 0.75
-        self.exp_dir = exp_dir
-        self.gt_wavs_dir = "%s/0_gt_wavs" % exp_dir
-        self.wavs16k_dir = "%s/1_16k_wavs" % exp_dir
-        os.makedirs(self.exp_dir, exist_ok=True)
-        os.makedirs(self.gt_wavs_dir, exist_ok=True)
-        os.makedirs(self.wavs16k_dir, exist_ok=True)
+        self.exp_dir = Path(exp_dir)
+        self.gt_wavs_dir = self.exp_dir / "0_gt_wavs"
+        self.wavs16k_dir = self.exp_dir / "1_16k_wavs"
+        self.gt_wavs_dir.mkdir(parents=True, exist_ok=True)
+        self.wavs16k_dir.mkdir(parents=True, exist_ok=True)
+        self.i18n = I18nAuto()
 
-    def norm_write(self, tmp_audio, output_key, idx1):
-        tmp_max = np.abs(tmp_audio).max()
-        if not np.isfinite(tmp_max) or tmp_max <= 0 or tmp_max > 2.5:
-            println(
-                i18n("[数据切分][跳过] 无效或异常音频片段：%s_%s | 峰值：%s")
-                % (output_key, idx1, tmp_max)
+    def log(self, message):
+        print(message, flush=True)
+        with (self.exp_dir / "preprocess.log").open("a", encoding="utf8") as f:
+            print(message, file=f)
+
+    def norm_write(self, audio, name):
+        import librosa
+        import numpy as np
+        from scipy.io import wavfile
+        from io import BytesIO
+        from train.feature_cache import atomic_output
+
+        peak = np.abs(audio).max(initial=0)
+        if not np.isfinite(peak) or peak <= 0 or peak > 2.5:
+            self.log(
+                self.i18n("[数据切分][跳过] 无效或异常音频片段：%s_%s | 峰值：%s")
+                % (*Path(name).stem.rsplit("_", 1), peak)
             )
             return False
-        tmp_audio = (tmp_audio / tmp_max * (self.max * self.alpha)) + (
-            1 - self.alpha
-        ) * tmp_audio
-        wavfile.write(
-            "%s/%s_%s.wav" % (self.gt_wavs_dir, output_key, idx1),
-            self.sr,
-            tmp_audio.astype(np.float32),
-        )
-        audio_16k = librosa.resample(
-            tmp_audio, orig_sr=self.sr, target_sr=16000
-        ).astype(np.float32)
-        wavfile.write(
-            "%s/%s_%s.wav" % (self.wavs16k_dir, output_key, idx1),
-            16000,
-            audio_16k,
-        )
+        audio = (audio / peak * (0.9 * 0.75)) + 0.25 * audio
+        audio16 = librosa.resample(audio, orig_sr=self.sr, target_sr=16000)
+        for folder, rate, samples in (
+            (self.gt_wavs_dir, self.sr, audio),
+            (self.wavs16k_dir, 16000, audio16),
+        ):
+            # A repeated one-click run should reuse features for unchanged slices.
+            path = folder / name
+            buffer = BytesIO()
+            wavfile.write(buffer, rate, samples.astype(np.float32))
+            if path.is_file() and path.read_bytes() == buffer.getvalue():
+                continue
+            with atomic_output(path) as tmp:
+                tmp.write_bytes(buffer.getvalue())
         return True
 
-    def pipeline(self, path, output_key, progress_index, total):
-        try:
-            audio = load_audio(path, self.sr)
-            # zero phased digital filter cause pre-ringing noise...
-            # audio = signal.filtfilt(self.bh, self.ah, audio)
-            audio = signal.lfilter(self.bh, self.ah, audio)
+    def pipeline(self, item):
+        from scipy import signal
+        from infer.audio import load_audio
 
-            idx1 = 0
-            for audio in self.slicer.slice(audio):
-                i = 0
-                while 1:
-                    start = int(self.sr * (self.per - self.overlap) * i)
-                    i += 1
-                    if len(audio[start:]) > self.tail * self.sr:
-                        tmp_audio = audio[start : start + int(self.per * self.sr)]
-                        self.norm_write(tmp_audio, output_key, idx1)
-                        idx1 += 1
-                    else:
-                        tmp_audio = audio[start:]
-                        idx1 += 1
-                        break
-            self.norm_write(tmp_audio, output_key, idx1)
-            if should_report(progress_index, total):
-                println(
-                    i18n("[数据切分] 进度：%s/%s | %s")
-                    % (progress_index + 1, total, os.path.basename(path))
-                )
-            return True
+        path, key = item
+        written = []
+        try:
+            audio = signal.lfilter(self.bh, self.ah, load_audio(str(path), self.sr))
+            idx = 0
+            for part in self.slicer.slice(audio):
+                start = 0
+                while len(part) - start > (self.per + self.overlap) * self.sr:
+                    name = f"{key}_{idx}.wav"
+                    if self.norm_write(
+                        part[start : start + int(self.per * self.sr)], name
+                    ):
+                        written.append(name)
+                    idx += 1
+                    start += max(1, int(self.sr * (self.per - self.overlap)))
+                # Preserve the historical tail numbering, including 0_1.wav.
+                idx += 1
+                name = f"{key}_{idx}.wav"
+                if self.norm_write(part[start:], name):
+                    written.append(name)
+                idx += 1
         except Exception:
-            println(
-                i18n("[数据切分][失败] %s\n%s")
-                % (path, traceback.format_exc())
+            self.log(
+                self.i18n("[数据切分][失败] %s\n%s") % (path, traceback.format_exc())
             )
-            return False
-
-    def pipeline_mp(self, infos):
-        success = 0
-        failed = 0
-        for path, output_key, progress_index, total in infos:
-            if self.pipeline(path, output_key, progress_index, total):
-                success += 1
-            else:
-                failed += 1
-        if infos:
-            println(
-                i18n("[数据切分] 子任务完成 | 成功：%s | 失败：%s")
-                % (success, failed)
-            )
-
-    def pipeline_mp_inp_dir(self, inp_root, n_p):
-        try:
-            names = sorted(
-                name for name in os.listdir(inp_root)
-                if os.path.isfile(os.path.join(inp_root, name))
-            )
-            total = len(names)
-            infos = [
-                ("%s/%s" % (inp_root, name), str(idx), idx, total)
-                for idx, name in enumerate(names)
-            ]
-            worker_count = max(n_p, 1)
-            worker_count = min(worker_count, max(total, 1))
-            println(
-                i18n("[数据切分] 待处理：%s | 进程数：%s")
-                % (total, worker_count)
-            )
-            if noparallel:
-                for i in range(worker_count):
-                    self.pipeline_mp(infos[i::worker_count])
-            else:
-                ps = []
-                for i in range(worker_count):
-                    p = multiprocessing.Process(
-                        target=self.pipeline_mp, args=(infos[i::worker_count],)
-                    )
-                    ps.append(p)
-                    p.start()
-                for i in range(worker_count):
-                    ps[i].join()
-        except Exception:
-            println(i18n("[数据切分][失败] %s") % traceback.format_exc())
-
-    def pipeline_mp_manifest(self, manifest_entries, n_p):
-        infos = [
-            (entry["path"], entry["output_key"], idx, len(manifest_entries))
-            for idx, entry in enumerate(manifest_entries)
-        ]
-        total = len(infos)
-        worker_count = max(n_p, 1)
-        worker_count = min(worker_count, max(total, 1))
-        println(
-            i18n("[数据切分] 多说话人待处理：%s | 进程数：%s")
-            % (total, worker_count)
-        )
-        if noparallel:
-            for i in range(worker_count):
-                self.pipeline_mp(infos[i::worker_count])
-            return
-        ps = []
-        for i in range(worker_count):
-            p = multiprocessing.Process(
-                target=self.pipeline_mp, args=(infos[i::worker_count],)
-            )
-            ps.append(p)
-            p.start()
-        for p in ps:
-            p.join()
+        return written
 
 
-def preprocess_trainset(inp_root, sr, n_p, exp_dir, per):
-    pp = PreProcess(sr, exp_dir, per)
-    println(i18n("[数据切分] 开始"))
-    if manifest_path:
-        try:
-            manifest = load_manifest(exp_dir)
-            for output_dir in (pp.gt_wavs_dir, pp.wavs16k_dir):
-                for name in os.listdir(output_dir):
-                    if name.startswith("ms") and name.endswith(".wav"):
-                        try:
-                            os.remove(os.path.join(output_dir, name))
-                        except OSError:
-                            pass
-            pp.pipeline_mp_manifest(manifest["entries"], n_p)
-        except ManifestError as error:
-            println(i18n(error.key) % error.values)
-            raise
+def main(argv=None):
+    args = preprocess_args(argv)
+    os.environ["RVC_AUDIO_FORCE_CPU"] = "1"
+    from train.feature_cache import select_wavs
+
+    pp = PreProcess(args.sr, args.exp_dir, args.seconds)
+    pp.log(pp.i18n("[数据切分] 开始"))
+    if args.manifest:
+        manifest = load_manifest(args.exp_dir, args.manifest)
+        items = [(e["path"], e["output_key"]) for e in manifest["entries"]]
+        message = "[数据切分] 多说话人待处理：%s | 进程数：%s"
     else:
-        for output_dir in (pp.gt_wavs_dir, pp.wavs16k_dir):
-            for name in os.listdir(output_dir):
-                if name.startswith("ms") and name.endswith(".wav"):
-                    try:
-                        os.remove(os.path.join(output_dir, name))
-                    except OSError:
-                        pass
-        pp.pipeline_mp_inp_dir(inp_root, n_p)
-    println(i18n("[数据切分] 完成"))
+        files = sorted(p for p in Path(args.input).iterdir() if p.is_file())
+        items = [(path, str(i)) for i, path in enumerate(files)]
+        message = "[数据切分] 待处理：%s | 进程数：%s"
+    total = len(items)
+    workers = 1 if args.noparallel else min(args.workers, max(total, 1))
+    if os.name == "nt":
+        workers = min(workers, 61)
+    pp.log(pp.i18n(message) % (total, workers))
+    select_wavs(pp.exp_dir, [])
+    written = []
+    success = 0
+    pool = ProcessPoolExecutor(max_workers=workers) if workers > 1 else None
+    try:
+        results = pool.map(pp.pipeline, items) if pool else map(pp.pipeline, items)
+        for i, names in enumerate(results):
+            written.extend(names)
+            success += bool(names)
+            if should_report(i, total):
+                pp.log(
+                    pp.i18n("[数据切分] 进度：%s/%s | %s")
+                    % (i + 1, total, Path(items[i][0]).name)
+                )
+    finally:
+        if pool:
+            pool.shutdown()
+    select_wavs(pp.exp_dir, written)
+    pp.log(
+        pp.i18n("[数据切分] 子任务完成 | 成功：%s | 失败：%s")
+        % (success, total - success)
+    )
+    pp.log(pp.i18n("[数据切分] 完成"))
+    return 0 if written else 1
 
 
 if __name__ == "__main__":
-    preprocess_trainset(inp_root, sr, n_p, exp_dir, per)
+    raise SystemExit(main())

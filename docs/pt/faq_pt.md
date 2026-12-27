@@ -6,31 +6,15 @@ Recomendado ler Q8 e Q9 no final dessa página pra entender mais sobre dataset e
 
 __**Não é uma regra, mas opinião:**__
 
-### **Mangio-Crepe Hop Length**
-- 64 pra cantores e dubladores
-- 128(padrão) para os demais (editado)
-
 ### **Epochs e dataset**
 600epoch para cantores - --dataset entre 10 e 50 min  desnecessario mais que 50 minutos--
 300epoch para os demais - --dataset entre 10 e 50 min desnecessario mais que 50 minutos--
 
 ### **Tom**
-magio-crepe se for audios extraído de alguma musica
-harvest se for de estúdio<hr>
+O treinamento e a conversão offline ou em tempo real usam [AstraF0](https://github.com/KdaiP/AstraF0) com seleção automática entre CUDA e CPU.
 
 ## <span style="color: #337dff;">O que é index?</span>
 Basicamente o que define o sotaque. Quanto maior o numero, mas próximo o sotaque fica do original. Porém, quando o modelo é bem, não é necessário um index.<hr>
-
-## <span style="color: #337dff;">O que significa cada sigla (pm, harvest, crepe, magio-crepe, RMVPE)?</span>
-
-- pm = extração mais rápida, mas discurso de qualidade inferior;
-- harvest = graves melhores, mas extremamente lentos;
-- dio = conversão rápida mas pitch ruim;
-- crepe = melhor qualidade, mas intensivo em GPU;
-- crepe-tiny = mesma coisa que o crepe, só que com a qualidade um pouco inferior;
-- **mangio-crepe = melhor qualidade, mais otimizado; (MELHOR OPÇÃO)**
-- mangio-crepe-tiny = mesma coisa que o mangio-crepe, só que com a qualidade um pouco inferior;
-- RMVPE: um modelo robusto para estimativa de afinação vocal em música polifônica;<hr>
 
 ## <span style="color: #337dff;">Pra rodar localmente, quais os requisitos minimos?</span>
 Já tivemos relatos de pessoas com GTX 1050 rodando inferencia, se for treinar numa 1050 vai demorar muito mesmo e inferior a isso, normalmente da tela azul
@@ -82,7 +66,7 @@ Primeira coisa que gostaria de lembrar, não necessariamente quanto mais epochs 
 ### GUI NORMAL
 - Inicie normalmente a GUI novamente.
 - Na aba de treino utilize o MESMO nome que estava treinando, assim vai continuar o treino onde parou o ultimo backup.
-- Ignore as opções ``Processar o Conjunto de dados`` e ``Extrair Tom``
+- Ao atualizar um experimento com orientação de tom, execute a extração de características uma vez para gerar o tom com o AstraF0.
 - Antes de clicar pra treinar, arrume os epoch, bakcup e afins. 
     - Obviamente tem que ser um numero maior do qu estava em epoch.
     - Backup você pode aumentar ou diminuir
@@ -118,7 +102,7 @@ Os arquivos ``.pth`` armazenados em ``*/logs/minha-voz`` não são destinados pa
 
 No futuro, ``weights/minha-voz.pth`` e ``logs/minha-voz/added_xxx.index`` serão mesclados em um único arquivo de ``weights/minha-voz.zip`` para eliminar a necessidade de entrada manual de index; portanto, compartilhe o arquivo zip, não somente o arquivo .pth, a menos que você queira continuar treinando em uma máquina diferente;
 
-Copiar/compartilhar os vários arquivos .pth de centenas de MB da pasta de logs para a pasta de weights para inference forçada pode resultar em erros como falta de f0, tgt_sr ou outras chaves. Você precisa usar a guia ckpt na parte inferior para manualmente ou automaticamente (se as informações forem encontradas nos ``logs/minha-voz``), selecione se deseja incluir informações de tom e opções de taxa de amostragem de áudio de destino e, em seguida, extrair o modelo menor. Após a extração, haverá um arquivo pth de 60+ MB na pasta de weights, e você pode atualizar as vozes para usá-lo.<hr>
+Para inferência, exporte o modelo compacto a partir do arquivo G na aba ckpt. Confira a taxa de amostragem e a versão. A orientação de tom é detectada automaticamente. O resultado fica em `assets/weights/`.
 
 ## <b><span style="color: #337dff;">Q5 Erro de conexão:</span></b>
 Para sermos otimistas, aperte F5/recarregue a página, pode ter sido apenas um bug da GUI
@@ -131,27 +115,10 @@ Ou o Google Colab, no caso do Colab, as vezes pode simplesmente fechar<hr>
 Desative o proxy LAN do sistema/proxy global e atualize.<hr>
 
 ## <b><span style="color: #337dff;">Q7:Como treinar e inferir sem a WebUI?</span></b>
-Script de treinamento:
-<br>Você pode executar o treinamento em WebUI primeiro, e as versões de linha de comando do pré-processamento e treinamento do conjunto de dados serão exibidas na janela de mensagens.<br>
 
-Script de inference:
-<br>https://huggingface.co/lj1995/VoiceConversionWebUI/blob/main/myinfer.py<br>
+O treinamento e a conversão offline ou em tempo real usam [AstraF0](https://github.com/KdaiP/AstraF0) com seleção automática entre CUDA e CPU.
 
-
-por exemplo<br>
-
-``runtime\python.exe myinfer.py 0 "E:\audios\1111.wav" "E:\RVC\logs\minha-voz\added_IVF677_Flat_nprobe_7.index" harvest "test.wav" "weights/mi-test.pth" 0.6 cuda:0 True``<br>
-
-
-f0up_key=sys.argv[1]<br>
-input_path=sys.argv[2]<br>
-index_path=sys.argv[3]<br>
-f0method=sys.argv[4]#harvest or pm<br>
-opt_path=sys.argv[5]<br>
-model_path=sys.argv[6]<br>
-index_rate=float(sys.argv[7])<br>
-device=sys.argv[8]<br>
-is_half=bool(sys.argv[9])<hr>
+[CLI](../en/cli.md)
 
 ## <b><span style="color: #337dff;">Q8: Erro Cuda/Cuda sem memória.</span></b>
 Há uma pequena chance de que haja um problema com a configuração do CUDA ou o dispositivo não seja suportado; mais provavelmente, não há memória suficiente (falta de memória).<br>
@@ -183,9 +150,7 @@ A taxa de index é usada para reduzir/resolver o problema de vazamento de timbre
 Se o conjunto de treinamento tiver boa qualidade de áudio e longa duração, aumente o total_epoch, quando o modelo em si é menos propenso a se referir à fonte inferida e ao modelo subjacente pré-treinado, e há pouco "vazamento de tom", o index_rate não é importante e você pode até não criar/compartilhar o arquivo de index.<hr>
 
 ## <b><span style="color: #337dff;">Q12:Como escolher o GPU ao inferir?</span></b>
-No arquivo ``config.py``, selecione o número da placa em "device cuda:".<br>
-
-O mapeamento entre o número da placa e a placa gráfica pode ser visto na seção de informações da placa gráfica da guia de treinamento.<hr>
+O RVC escolhe o dispositivo de inferência automaticamente. O AstraF0 usa a mesma GPU CUDA ou, se ela não estiver disponível, a CPU. A seleção da GPU do HuBERT não afeta a extração de tom.<hr>
 
 ## <b><span style="color: #337dff;">Q13:Como usar o modelo salvo no meio do treinamento?</span></b>
 Salvar via extração de modelo na parte inferior da guia de processamento do ckpt.<hr>
@@ -193,7 +158,7 @@ Salvar via extração de modelo na parte inferior da guia de processamento do ck
 ## <b><span style="color: #337dff;">Q14: Erro de arquivo/memória (durante o treinamento)?</span></b>
 Muitos processos e sua memória não é suficiente. Você pode corrigi-lo por:
 
-1. Diminuir a entrada no campo "Threads da CPU".
+1. Reduzir o número de processos de CPU para pré-processamento de dados.
 2. Diminuir o tamanho do conjunto de dados.
 
 ## Q15: Como continuar treinando usando mais dados
@@ -220,5 +185,5 @@ Exclua os arquivos wav cujo tamanho seja significativamente menor que outros e i
 
 ## Q18: RuntimeError: O tamanho do tensor a (24) deve corresponder ao tamanho do tensor b (16) na dimensão não singleton 2
 
-Não altere a taxa de amostragem e continue o treinamento. Caso seja necessário alterar, o nome do exp deverá ser alterado e o modelo será treinado do zero. Você também pode copiar o pitch e os recursos (pastas 0/1/2/2b) extraídos da última vez para acelerar o processo de treinamento.
+Se mudar a taxa de amostragem, crie um novo experimento e refaça o pré-processamento e a extração de características.
 

@@ -209,7 +209,6 @@ WorkerClient::WorkerClient()
     parameters_[kParamBlockMs].store(130.0f);
     parameters_[kParamCrossfadeMs].store(80.0f);
     parameters_[kParamExtraMs].store(2000.0f);
-    parameters_[kParamF0Method].store(0.0f);
 
     paths_.model = RVC_DEFAULT_MODEL;
     paths_.index = RVC_DEFAULT_INDEX;
@@ -479,7 +478,6 @@ bool WorkerClient::processOneBlock()
     writeAt<float>(ipc_->view, 40, parameters_[kParamIndexRate].load(std::memory_order_relaxed));
     writeAt<float>(ipc_->view, 44, parameters_[kParamRmsMix].load(std::memory_order_relaxed));
     writeAt<float>(ipc_->view, 48, parameters_[kParamThreshold].load(std::memory_order_relaxed));
-    writeAt<uint32_t>(ipc_->view, 64, static_cast<uint32_t>(std::round(parameters_[kParamF0Method].load(std::memory_order_relaxed))));
     std::memcpy(static_cast<unsigned char*>(ipc_->view) + kInputOffset, requestBuffer_.data(), frames * sizeof(float));
     SetEvent(ipc_->requestEvent);
 

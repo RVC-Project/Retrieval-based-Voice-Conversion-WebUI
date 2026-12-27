@@ -22,7 +22,7 @@ enum EParams {
   kBlockMs,
   kCrossfadeMs,
   kExtraMs,
-  kF0Method,
+  kReserved9,
   kDryWet,
   kOutputGain,
   kNumParams

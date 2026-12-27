@@ -31,10 +31,10 @@ faiss-cpu>=1.13.0,<2
 ffmpeg-python>=0.2.0,<1
 FreeSimpleGUI>=5.1.0,<5.2
 librosa>=0.10.2,<0.11
-local-attention>=1.11.0,<2
-# hyper-connections 0.4.3+ requires Torch 2.5+, while DirectML currently pins
-# Torch 2.4.1.  0.4.2 is the newest compatible generation.
-hyper-connections>=0.1.8,<0.4.3
+# AstraF0 0.1.0: bundled code in infer/astraf0, weights in assets/astraf0.pt.
+# CPU fast path also uses NumPy, SciPy BLAS/FFT and the following packages.
+numba>=0.60,<1
+threadpoolctl>=3.5,<4
 matplotlib>=3.8.2,<4
 networkx>=3.2.0,<4
 numpy>=1.26.4,<2
@@ -46,14 +46,12 @@ onnxruntime>=1.24.4,<2; platform_system != "Windows"
 coloredlogs>=15.0,<16
 
 opencv-python-headless>=4.10.0,<5
-praat-parselmouth>=0.4.5,<1
 PyYAML>=6.0
 scikit-learn>=1.6.0,<2
 scipy>=1.13.1,<2
 sounddevice>=0.5.0,<1
 soundfile>=0.13.0,<1
 tensorboard>=2.19.0
-torchfcpe>=0.0.4,<0.1
 tqdm>=4.67.0,<5
 transformers>=4.49.0,<4.50
 

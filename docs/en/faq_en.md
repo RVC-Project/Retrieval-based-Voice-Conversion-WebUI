@@ -16,7 +16,7 @@ The pth files stored in rvc_root/logs/experiment_name are not meant for sharing 
 
 In the future, weights/exp_name.pth and logs/exp_name/added_xxx.index will be merged into a single weights/exp_name.zip file to eliminate the need for manual index input; so share the zip file, not the pth file, unless you want to continue training on a different machine;
 
-Copying/sharing the several hundred MB pth files from the logs folder to the weights folder for forced inference may result in errors such as missing f0, tgt_sr, or other keys. You need to use the ckpt tab at the bottom to manually or automatically (if the information is found in the logs/exp_name), select whether to include pitch infomation and target audio sampling rate options and then extract the smaller model. After extraction, there will be a 60+ MB pth file in the weights folder, and you can refresh the voices to use it.<br>
+For inference, export a small model from a G checkpoint in the ckpt tab. Confirm its sample rate and version. Pitch guidance is detected from the weights. The result is saved to `assets/weights/`.
 
 ## Q5:Connection Error.
 You may have closed the console (black command line window).<br>
@@ -25,27 +25,14 @@ You may have closed the console (black command line window).<br>
 Please disable system LAN proxy/global proxy and then refresh.<br>
 
 ## Q7:How to train and infer without the WebUI?
-Training script:<br>
-You can run training in WebUI first, and the command-line versions of dataset preprocessing and training will be displayed in the message window.<br>
 
-Inference script:<br>
-https://huggingface.co/lj1995/VoiceConversionWebUI/blob/main/myinfer.py<br>
+Training, offline and realtime conversion use [AstraF0](https://github.com/KdaiP/AstraF0) with automatic CUDA or CPU selection.
 
+```powershell
+runtime\python.exe -m infer.cli --model "assets\weights\MODEL.pth" --input "input.wav" --output "output.wav" --pitch 0 --index-rate 0
+```
 
-e.g.<br>
-
-runtime\python.exe myinfer.py 0 "E:\codes\py39\RVC-beta\todo-songs\1111.wav" "E:\codes\py39\logs\mi-test\added_IVF677_Flat_nprobe_7.index" harvest "test.wav" "weights/mi-test.pth" 0.6 cuda:0 True<br>
-
-
-f0up_key=sys.argv[1]<br>
-input_path=sys.argv[2]<br>
-index_path=sys.argv[3]<br>
-f0method=sys.argv[4]#harvest or pm<br>
-opt_path=sys.argv[5]<br>
-model_path=sys.argv[6]<br>
-index_rate=float(sys.argv[7])<br>
-device=sys.argv[8]<br>
-is_half=bool(sys.argv[9])<br>
+[CLI](cli.md)
 
 ## Q8:Cuda error/Cuda out of memory.
 There is a small chance that there is a problem with the CUDA configuration or the device is not supported; more likely, there is not enough memory (out of memory).<br>
@@ -77,9 +64,7 @@ The index rate is used to reduce/resolve the timbre leakage problem. If the inde
 If the training set has good audio quality and long duration, turn up the total_epoch, when the model itself is less likely to refer to the inferred source and the pretrained underlying model, and there is little "tone leakage", the index_rate is not important and you can even not create/share the index file.<br>
 
 ## Q12:How to choose the gpu when inferring?
-In the config.py file, select the card number after "device cuda:".<br>
-
-The mapping between card number and graphics card can be seen in the graphics card information section of the training tab.<br>
+RVC selects the inference device automatically. AstraF0 uses the selected CUDA device or falls back to CPU. The HuBERT GPU setting does not affect pitch extraction.
 
 ## Q13:How to use the model saved in the middle of training?
 Save via model extraction at the bottom of the ckpt processing tab.
@@ -87,7 +72,7 @@ Save via model extraction at the bottom of the ckpt processing tab.
 ## Q14:File/memory error(when training)?
 Too many processes and your memory is not enough. You may fix it by:
 
-1、decrease the input in field "Threads of CPU".
+1. Reduce the number of CPU processes for data preprocessing.
 
 2、pre-cut trainset to shorter audio files.
 
@@ -115,5 +100,5 @@ Delete the wav files whose size is significantly smaller than others, and that w
 
 ## Q18: RuntimeError: The size of tensor a (24) must match the size of tensor b (16) at non-singleton dimension 2
 
-Do not change the sampling rate and then continue training. If it is necessary to change, the exp name should be changed and the model will be trained from scratch. You can also copy the pitch and features (0/1/2/2b folders) extracted last time to accelerate the training process.
+For a different sample rate, create a new experiment, preprocess the audio and extract features again.
 

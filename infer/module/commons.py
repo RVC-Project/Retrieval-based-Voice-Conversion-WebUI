@@ -44,31 +44,34 @@ def rand_gumbel_like(x):
 
 
 def slice_segments(x, ids_str, segment_size=4):
-    ret = torch.zeros_like(x[:, :, :segment_size])
+    # @LebedevIV (#2847): preserve the available samples and zero-pad only the tail.
+    ret = x.new_zeros((x.size(0), x.size(1), segment_size))
+    starts = ids_str.tolist() if torch.is_tensor(ids_str) else ids_str
     for i in range(x.size(0)):
-        idx_str = ids_str[i]
-        idx_end = idx_str + segment_size
-        ret[i] = x[i, :, idx_str:idx_end]
+        start = max(0, starts[i])
+        chunk = x[i, :, start : start + segment_size]
+        ret[i, :, :chunk.size(-1)] = chunk
     return ret
 
 
 def slice_segments2(x, ids_str, segment_size=4):
-    ret = torch.zeros_like(x[:, :segment_size])
-    for i in range(x.size(0)):
-        idx_str = ids_str[i]
-        idx_end = idx_str + segment_size
-        ret[i] = x[i, idx_str:idx_end]
-    return ret
+    return slice_segments(x.unsqueeze(1), ids_str, segment_size).squeeze(1)
 
 
 def rand_slice_segments(x, x_lengths=None, segment_size=4):
     b, d, t = x.size()
     if x_lengths is None:
         x_lengths = t
-    ids_str_max = x_lengths - segment_size + 1
-    ids_str = (torch.rand([b]).to(device=x.device) * ids_str_max).to(dtype=torch.long)
+    lengths = torch.as_tensor(x_lengths, device=x.device).clamp(max=t)
+    ids_str_max = (lengths - segment_size + 1).clamp_min(1)
+    ids_str = (torch.rand(b, device=x.device) * ids_str_max).long()
     ret = slice_segments(x, ids_str, segment_size)
     return ret, ids_str
+
+
+def has_pitch_embedding(weights):
+    """Both RVC versions store the pitch embedding only in NSF generators."""
+    return int(any(k.endswith("enc_p.emb_pitch.weight") for k in weights))
 
 
 def get_timing_signal_1d(length, channels, min_timescale=1.0, max_timescale=1.0e4):

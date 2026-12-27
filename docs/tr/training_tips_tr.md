@@ -8,8 +8,7 @@ Eğitim sekmesindeki adımları takip ederek açıklayacağım.
 ## Adım 1
 Deney adını burada belirleyin.
 
-Ayrıca burada modelin pitch'i dikkate alıp almayacağını da belirleyebilirsiniz.
-Eğer model pitch'i dikkate almazsa, model daha hafif olacak, ancak şarkı söyleme için uygun olmayacaktır.
+Eğitim, çevrimdışı ve gerçek zamanlı dönüştürme için [AstraF0](https://github.com/KdaiP/AstraF0), CUDA veya CPU’yu otomatik seçer.
 
 Her deney için veriler `/logs/your-experiment-name/` dizinine yerleştirilir.
 
@@ -31,7 +30,7 @@ Ses scipy'nin filtfilt işlevi ile yumuşatılır.
 
 ## Adım 2b
 ### Pitch Çıkarımı
-Wav dosyalarından pitch bilgisi çıkarılır. ParSelMouth veya PyWorld'e dahili olarak yerleştirilmiş yöntemi kullanarak pitch bilgisi (=f0) çıkarılır ve `/logs/your-experiment-name/2a_f0` dizinine kaydedilir. Ardından pitch bilgisi logaritmik olarak 1 ile 255 arasında bir tamsayıya dönüştürülüp `/logs/your-experiment-name/2b-f0nsf` dizinine kaydedilir.
+AstraF0, ayrık perdeyi (1–255) `2a_f0` dizinine, sürekli perdeyi (Hz) `2b-f0nsf` dizinine kaydeder.
 
 ### Özellik Çıkarımı
 HuBERT'i kullanarak önceden gömme olarak wav dosyasını çıkarır. `/logs/your-experiment-name/1_16k_wavs`'a kaydedilen wav dosyasını okuyarak, wav dosyasını 256 boyutlu HuBERT özelliklerine dönüştürür ve npy formatında `/logs/your-experiment-name/3_feature256` dizinine kaydeder.
@@ -48,8 +47,7 @@ RVC, modeli 0'dan değil önceden eğitilmiş ağırlıklardan başlatarak eğit
 
 Varsayılan olarak
 
-- Eğer pitch'i dikkate alıyorsanız, `rvc-location/pretrained/f0G40k.pth` ve `rvc-location/pretrained/f0D40k.pth` yüklenir.
-- Eğer pitch'i dikkate almıyorsanız, yine `rvc-location/pretrained/f0G40k.pth` ve `rvc-location/pretrained/f0D40k.pth` yüklenir.
+- V2 40 kHz: `assets/pretrained_v2/f0G40k.pth`, `assets/pretrained_v2/f0D40k.pth`
 
 Öğrenirken model parametreleri her save_every_epoch için `logs/your-experiment-name/G_{}.pth` ve `logs/your-experiment-name/D_{}.pth` olarak kaydedilir, ancak bu yolu belirterek öğrenmeye başlayabilirsiniz. Farklı bir deneyde öğrenilen model ağırlıklarından öğrenmeye yeniden başlayabilir veya eğitimi başlatabilirsiniz.
 

@@ -9,6 +9,7 @@ import torch
 from io import BytesIO
 
 from infer.audio import load_audio, wav2
+from infer.module.commons import has_pitch_embedding
 from infer.module.models import (
     SynthesizerTrnMs256NSFsid,
     SynthesizerTrnMs256NSFsid_nono,
@@ -93,7 +94,6 @@ class VC:
         self.cpt = None
         self.version = None
         self.if_f0 = None
-        self.version = None
         self.hubert_model = None
 
         self.config = config
@@ -101,67 +101,32 @@ class VC:
     def get_vc(self, sid, *to_return_protect):
         logger.info("%s: %s", i18n("选择模型"), sid)
 
-        to_return_protect0 = {
-            "visible": self.if_f0 != 0,
-            "value": (
-                to_return_protect[0] if self.if_f0 != 0 and to_return_protect else 0.5
-            ),
-            "__type__": "update",
-        }
-        to_return_protect1 = {
-            "visible": self.if_f0 != 0,
-            "value": (
-                to_return_protect[1] if self.if_f0 != 0 and to_return_protect else 0.33
-            ),
-            "__type__": "update",
-        }
+        def protect_update(index):
+            return {
+                "visible": self.if_f0 != 0,
+                "value": (
+                    to_return_protect[index]
+                    if index < len(to_return_protect)
+                    else (0.5, 0.33)[index]
+                ),
+                "__type__": "update",
+            }
 
         if sid == "" or sid == []:
-            if (
-                self.hubert_model is not None
-            ):  # 考虑到轮询, 需要加个判断看是否 sid 是由有模型切换到无模型的
+            if self.net_g is not None or self.hubert_model is not None:
                 logger.info(i18n("清理模型缓存"))
                 clear_cuda_graph_cache(self.net_g)
                 clear_cuda_graph_cache(self.hubert_model)
-                del (self.net_g, self.n_spk, self.hubert_model, self.tgt_sr)  # ,cpt
-                self.hubert_model = self.net_g = self.n_spk = self.hubert_model = (
-                    self.tgt_sr
-                ) = None
-                if torch.cuda.is_available():
-                    torch.cuda.empty_cache()
-                ###楼下不这么折腾清理不干净
-                self.if_f0 = self.cpt.get("f0", 1)
-                self.version = self.cpt.get("version", "v1")
-                if self.version == "v1":
-                    if self.if_f0 == 1:
-                        self.net_g = SynthesizerTrnMs256NSFsid(
-                            *self.cpt["config"], is_half=self.config.is_half
-                        )
-                    else:
-                        self.net_g = SynthesizerTrnMs256NSFsid_nono(*self.cpt["config"])
-                elif self.version == "v2":
-                    if self.if_f0 == 1:
-                        self.net_g = SynthesizerTrnMs768NSFsid(
-                            *self.cpt["config"], is_half=self.config.is_half
-                        )
-                    else:
-                        self.net_g = SynthesizerTrnMs768NSFsid_nono(*self.cpt["config"])
-                del self.net_g, self.cpt
+                # The pipeline owns the lazily loaded AstraF0 weights.
+                self.pipeline = self.hubert_model = self.net_g = self.cpt = None
+                self.tgt_sr = self.version = self.n_spk = self.if_f0 = None
                 if torch.cuda.is_available():
                     torch.cuda.empty_cache()
             return (
                 {"visible": False, "__type__": "update"},
                 {"visible": False, "value": None, "__type__": "update"},
-                {
-                    "visible": True,
-                    "value": to_return_protect0,
-                    "__type__": "update",
-                },
-                {
-                    "visible": True,
-                    "value": to_return_protect1,
-                    "__type__": "update",
-                },
+                protect_update(0),
+                protect_update(1),
                 "",
                 "",
             )
@@ -174,7 +139,7 @@ class VC:
         self.cpt = torch.load(person, map_location="cpu")
         self.tgt_sr = self.cpt["config"][-1]
         self.cpt["config"][-3] = self.cpt["weight"]["emb_g.weight"].shape[0]  # n_spk
-        self.if_f0 = self.cpt.get("f0", 1)
+        self.if_f0 = has_pitch_embedding(self.cpt["weight"])
         self.version = self.cpt.get("version", "v1")
 
         synthesizer_class = {
@@ -214,8 +179,8 @@ class VC:
             (
                 speaker_slider_update,
                 speaker_dropdown_update,
-                to_return_protect0,
-                to_return_protect1,
+                protect_update(0),
+                protect_update(1),
                 index,
                 index,
             )
@@ -228,18 +193,18 @@ class VC:
         sid,
         input_audio_path,
         f0_up_key,
-        f0_method,
         file_index,
         index_rate,
         resample_sr,
         rms_mix_rate,
         protect,
+        low_vram=False,
     ):
         if input_audio_path is None:
             return inference_status("单次推理", "等待输入", i18n("请上传音频文件")), None
         f0_up_key = int(f0_up_key)
         try:
-            audio = load_audio(input_audio_path, 16000)
+            audio = load_audio(input_audio_path, 16000, force_cpu=low_vram)
             audio_max = np.abs(audio).max() / 0.95
             if audio_max > 1:
                 audio /= audio_max
@@ -267,7 +232,6 @@ class VC:
                 audio,
                 times,
                 f0_up_key,
-                f0_method,
                 file_index,
                 index_rate,
                 self.if_f0,
@@ -276,6 +240,7 @@ class VC:
                 rms_mix_rate,
                 self.version,
                 protect,
+                low_vram=low_vram,
             )
             if self.tgt_sr != resample_sr >= 16000:
                 tgt_sr = resample_sr
@@ -315,13 +280,13 @@ class VC:
         opt_root,
         paths,
         f0_up_key,
-        f0_method,
         file_index,
         index_rate,
         resample_sr,
         rms_mix_rate,
         protect,
         format1,
+        low_vram=False,
     ):
         try:
             dir_path = (
@@ -371,12 +336,12 @@ class VC:
                     sid,
                     path,
                     f0_up_key,
-                    f0_method,
                     file_index,
                     index_rate,
                     resample_sr,
                     rms_mix_rate,
                     protect,
+                    low_vram=low_vram,
                 )
                 if opt and opt[0] is not None and opt[1] is not None:
                     try:

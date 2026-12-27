@@ -2,13 +2,13 @@ import traceback
 from time import time as ttime
 import faiss
 import numpy as np
-import parselmouth
 import torch
-import torch.nn as nn
 import torch.nn.functional as F
 from torchaudio.transforms import Resample
 
 from infer.hubert import extract_hubert_features, load_hubert_model
+from infer.module.commons import has_pitch_embedding
+from infer.pitch import HOP, SAMPLE_RATE, PitchExtractor, coarse_f0
 from i18n.i18n import I18nAuto
 from tools.cuda_graph import run_cuda_graph
 
@@ -33,7 +33,7 @@ def get_synthesizer(pth_path, device=torch.device("cpu")):
 
     cpt = torch.load(pth_path, map_location=torch.device("cpu"))
     cpt["config"][-3] = cpt["weight"]["emb_g.weight"].shape[0]
-    if_f0 = cpt.get("f0", 1)
+    if_f0 = cpt["f0"] = has_pitch_embedding(cpt["weight"])
     version = cpt.get("version", "v1")
     if version == "v1":
         if if_f0 == 1:
@@ -76,10 +76,6 @@ class RVC:
             self.device = config.device
             self.f0_up_key = key
             self.formant_shift = formant
-            self.f0_min = 50
-            self.f0_max = 1100
-            self.f0_mel_min = 1127 * np.log(1 + self.f0_min / 700)
-            self.f0_mel_max = 1127 * np.log(1 + self.f0_max / 700)
             self.is_half = config.is_half
             if index_rate != 0:
                 self.index = faiss.read_index(index_path)
@@ -109,7 +105,7 @@ class RVC:
                 self.net_g, cpt = get_synthesizer(self.pth_path, self.device)
                 self.tgt_sr = cpt["config"][-1]
                 cpt["config"][-3] = cpt["weight"]["emb_g.weight"].shape[0]
-                self.if_f0 = cpt.get("f0", 1)
+                self.if_f0 = cpt["f0"]
                 self.version = cpt.get("version", "v1")
                 if self.is_half:
                     self.net_g = self.net_g.half()
@@ -125,10 +121,10 @@ class RVC:
                 self.is_half = last_rvc.is_half
                 self.net_g = last_rvc.net_g
 
-            if last_rvc is not None and hasattr(last_rvc, "model_rmvpe"):
-                self.model_rmvpe = last_rvc.model_rmvpe
-            if last_rvc is not None and hasattr(last_rvc, "model_fcpe"):
-                self.model_fcpe = last_rvc.model_fcpe
+            if last_rvc is not None and last_rvc.device == self.device:
+                self.pitch_extractor = last_rvc.pitch_extractor
+            else:
+                self.pitch_extractor = PitchExtractor(self.device)
         except:
             printt(traceback.format_exc())
 
@@ -145,82 +141,12 @@ class RVC:
             printt(i18n("已启用索引检索"))
         self.index_rate = new_index_rate
 
-    def get_f0_post(self, f0):
-        if not torch.is_tensor(f0):
-            f0 = torch.from_numpy(f0)
-        f0 = f0.float().to(self.device).squeeze()
-        f0_mel = 1127 * torch.log(1 + f0 / 700)
-        f0_mel[f0_mel > 0] = (f0_mel[f0_mel > 0] - self.f0_mel_min) * 254 / (
-            self.f0_mel_max - self.f0_mel_min
-        ) + 1
-        f0_mel[f0_mel <= 1] = 1
-        f0_mel[f0_mel > 255] = 255
-        f0_coarse = torch.round(f0_mel).long()
-        return f0_coarse, f0
-
-    def get_f0(self, x, f0_up_key, method="rmvpe"):
-        if method == "rmvpe":
-            return self.get_f0_rmvpe(x, f0_up_key)
-        if method == "fcpe":
-            return self.get_f0_fcpe(x, f0_up_key)
-        if method != "pm":
-            raise ValueError(f"Unsupported F0 method: {method}")
-        x = x.cpu().numpy()
-        p_len = x.shape[0] // 160 + 1
-        f0_min = 65
-        l_pad = int(np.ceil(1.5 / f0_min * 16000))
-        r_pad = l_pad + 1
-        s = parselmouth.Sound(np.pad(x, (l_pad, r_pad)), 16000).to_pitch_ac(
-            time_step=0.01,
-            voicing_threshold=0.6,
-            pitch_floor=f0_min,
-            pitch_ceiling=1100,
+    def get_f0(self, x, f0_up_key):
+        f0 = self.pitch_extractor(x, f0_up_key, streaming=True)
+        return (
+            torch.from_numpy(coarse_f0(f0)).to(self.device),
+            torch.from_numpy(f0).to(self.device),
         )
-        assert np.abs(s.t1 - 1.5 / f0_min) < 0.001
-        f0 = s.selected_array["frequency"]
-        if len(f0) < p_len:
-            f0 = np.pad(f0, (0, p_len - len(f0)))
-        f0 = f0[:p_len]
-        uv = f0 == 0
-        if np.any(~uv):
-            f0[uv] = np.interp(np.where(uv)[0], np.where(~uv)[0], f0[~uv])
-        f0 *= pow(2, f0_up_key / 12)
-        return self.get_f0_post(f0)
-
-    def get_f0_rmvpe(self, x, f0_up_key):
-        if hasattr(self, "model_rmvpe") == False:
-            from infer.rmvpe import RMVPE
-
-            printt(i18n("正在加载RMVPE模型"))
-            self.model_rmvpe = RMVPE(
-                "assets/rmvpe/rmvpe.pt",
-                is_half=self.is_half,
-                device=self.device,
-            )
-        f0 = self.model_rmvpe.infer_from_audio(x, thred=0.03)
-        uv = f0 == 0
-        if np.any(~uv):
-            f0[uv] = np.interp(np.where(uv)[0], np.where(~uv)[0], f0[~uv])
-        f0 *= pow(2, f0_up_key / 12)
-        return self.get_f0_post(f0)
-
-    def get_f0_fcpe(self, x, f0_up_key):
-        if hasattr(self, "model_fcpe") == False:
-            from infer.fcpe import FCPEInfer
-
-            printt("Loading fcpe model")
-            self.model_fcpe = FCPEInfer(self.device)
-        f0 = self.model_fcpe.infer(
-            x.unsqueeze(0).float(),
-            sr=16000,
-            decoder_mode="local_argmax",
-            threshold=0.006,
-        ).squeeze().detach().cpu().numpy()
-        uv = f0 == 0
-        if np.any(~uv):
-            f0[uv] = np.interp(np.where(uv)[0], np.where(~uv)[0], f0[~uv])
-        f0 *= pow(2, f0_up_key / 12)
-        return self.get_f0_post(f0)
 
     def infer(
         self,
@@ -228,7 +154,6 @@ class RVC:
         block_frame_16k,
         skip_head,
         return_length,
-        f0method,
     ) :
         report_status = self.infer_count < 3 or self.infer_count % 100 == 0
         self.infer_count += 1
@@ -275,23 +200,23 @@ class RVC:
             traceback.print_exc()
             printt(i18n("索引检索失败"))
         t3 = ttime()
-        p_len = input_wav.shape[0] // 160
+        p_len = input_wav.shape[0] // HOP
         factor = pow(2, self.formant_shift / 12)
         return_length2 = int(np.ceil(return_length * factor))
         if self.if_f0 == 1:
-            f0_extractor_frame = block_frame_16k + 800
-            if f0method == "rmvpe":
-                f0_extractor_frame = 5120 * ((f0_extractor_frame - 1) // 5120 + 1) - 160
+            # Use up to one second of history without adding look-ahead.
+            shift = block_frame_16k // HOP
             pitch, pitchf = self.get_f0(
-                input_wav[-f0_extractor_frame:],
+                input_wav[-(block_frame_16k + SAMPLE_RATE) :],
                 self.f0_up_key - self.formant_shift,
-                f0method,
             )
-            shift = block_frame_16k // 160
             self.cache_pitch[:-shift] = self.cache_pitch[shift:].clone()
             self.cache_pitchf[:-shift] = self.cache_pitchf[shift:].clone()
-            self.cache_pitch[4 - pitch.shape[0] :] = pitch[3:-1]
-            self.cache_pitchf[4 - pitch.shape[0] :] = pitchf[3:-1]
+            # Re-estimate the entire output span, including the configured
+            # crossfade and SOLA search, even when the block is only 20 ms.
+            count = min(p_len - int(skip_head), pitch.numel())
+            self.cache_pitch[-count:] = pitch[-count:]
+            self.cache_pitchf[-count:] = pitchf[-count:]
             cache_pitch = self.cache_pitch[None, -p_len:]
             cache_pitchf = self.cache_pitchf[None, -p_len:] * return_length2 / return_length
         t4 = ttime()

@@ -52,7 +52,7 @@ A simple, easy-to-use voice timbre conversion / voice changer framework.<br><br>
 + Model fusion to change timbres (using ckpt processing tab->ckpt merge);
 + Easy-to-use WebUI;
 + pymss/MSST model to quickly separate vocals and instruments;
-+ High-pitch Voice Extraction Algorithm [InterSpeech2023-RMVPE](#Credits) to prevent a muted sound problem. Provides the best results (significantly) and is faster with lower resource consumption than Crepe_full;
++ Training, offline and realtime conversion use [AstraF0](https://github.com/KdaiP/AstraF0) with automatic CUDA or CPU selection.
 + AMD/Intel systems use the CPU dependency set; Windows may use DirectML and Linux uses CPU;
 
 ## Environment setup
@@ -132,15 +132,23 @@ The three `requirments_*.txt` files define their package indexes at the top. Kee
 
 ## Models and runtime directories
 
-The WebUI creates runtime directories automatically. Download models from the [Hugging Face model repository](https://huggingface.co/lj1995/VoiceConversionWebUI/tree/main) and keep this layout:
+**Installing from source:** Download the [official AstraF0 0.1.0 checkpoint](https://raw.githubusercontent.com/KdaiP/AstraF0/f1b4d62dc9e71cae825133b83aad1dfa58d81478/astraf0/astraf0.pt) and save it as `assets/astraf0.pt` under the project root. The Git repository does not include this file. Skip this step if your RVC package already has it.
+
+The [AstraF0](https://github.com/KdaiP/AstraF0) 0.1.0 inference code and MIT license are in `infer/astraf0/`. Training feature extraction, offline conversion and streaming share `assets/astraf0.pt`. RVC estimates pitch every 10 ms from 16 kHz mono audio and fills unvoiced gaps with `np.interp`. No separate AstraF0, TorchCodec or additional pitch weights are needed.
+
+Pitch extraction uses RVC's selected CUDA device, with CUDA Graph for streaming when supported. Without usable CUDA, including on DirectML, the [Python CPU implementation](../../infer/astraf0_cpu/README.md) uses PyTorch, Torchaudio, NumPy, SciPy, Numba and threadpoolctl with up to four compute threads. Initial compilation can take several seconds. Numba can reuse a local cache, and the realtime GUI and VST worker warm up before streaming. The original PyTorch CPU path remains available as an automatic fallback. Existing AstraF0 0.1.0 pitch caches remain usable.
+
+**Upgrading:** Existing voices work as-is. Models without pitch guidance skip pitch extraction. Before resuming a pitch-guided experiment, run feature extraction once to refresh stale caches. New WebUI experiments use pitch guidance. For a legacy experiment without pitch guidance, use a new experiment name when training in the WebUI. VST users should update the plug-in and its [Python worker](../../RVCRealtimeVST/README.en.md) together.
+
+The WebUI creates runtime directories automatically. Download the remaining models from the [Hugging Face model repository](https://huggingface.co/lj1995/VoiceConversionWebUI/tree/main) and keep this layout:
 
 ```text
 assets/
+├── astraf0.pt
 ├── hubert_base/
 │   ├── config.json
 │   ├── preprocessor_config.json
 │   └── pytorch_model.bin
-├── rmvpe/rmvpe.pt
 ├── pretrained/
 ├── pretrained_v2/
 ├── pymss_weights/
@@ -153,7 +161,7 @@ logs/
 assets/hubert_base/config.json
 assets/hubert_base/preprocessor_config.json
 assets/hubert_base/pytorch_model.bin
-assets/rmvpe/rmvpe.pt
+assets/astraf0.pt
 assets/pretrained/*.pth
 assets/pretrained_v2/*.pth
 assets/pymss_weights/*
@@ -170,8 +178,6 @@ python -m pip install --upgrade huggingface_hub
 # Required for inference and feature extraction
 hf download lj1995/VoiceConversionWebUI --revision main \
   --include "hubert_base/*" --local-dir assets
-hf download lj1995/VoiceConversionWebUI rmvpe.pt --revision main \
-  --local-dir assets/rmvpe
 
 # Required for v1/v2 training
 hf download lj1995/VoiceConversionWebUI --revision main \
@@ -183,13 +189,6 @@ python -m zipfile -e .model-downloads/mute.zip logs
 # Required only for pymss/MSST vocal separation
 hf download lj1995/VoiceConversionWebUI --revision main \
   --include "pymss_weights/*" --local-dir assets
-```
-
-Windows AMD/Intel DirectML environments additionally need:
-
-```bash
-hf download lj1995/VoiceConversionWebUI rmvpe.onnx --revision main \
-  --local-dir assets/rmvpe
 ```
 
 
@@ -223,8 +222,7 @@ The default port is `7865`. Put personal `.pth` models in `assets/weights/` and 
 + [Ultimate Vocal Remover](https://github.com/Anjok07/ultimatevocalremovergui)
 + [pymss-project/pymss](https://github.com/pymss-project/pymss)
 + [audio-slicer](https://github.com/openvpi/audio-slicer)
-+ [Vocal pitch extraction:RMVPE](https://github.com/Dream-High/RMVPE)
-  + The pretrained model is trained and tested by [yxlllc](https://github.com/yxlllc/RMVPE) and [RVC-Boss](https://github.com/RVC-Boss).
++ [KdaiP/AstraF0](https://github.com/KdaiP/AstraF0) (MIT)
 
 ## Thanks to all contributors for their efforts
 <a href="https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI/graphs/contributors" target="_blank">

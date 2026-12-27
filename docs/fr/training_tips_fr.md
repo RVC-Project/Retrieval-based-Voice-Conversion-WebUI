@@ -8,8 +8,7 @@ Je vais expliquer selon les étapes de l'onglet de formation de l'interface grap
 ## étape 1
 Définissez ici le nom de l'expérience.
 
-Vous pouvez également définir ici si le modèle doit prendre en compte le pitch.
-Si le modèle ne considère pas le pitch, le modèle sera plus léger, mais pas adapté au chant.
+Entraînement et conversion hors ligne ou en temps réel : [AstraF0](https://github.com/KdaiP/AstraF0) sélectionne automatiquement CUDA ou le CPU.
 
 Les données de chaque expérience sont placées dans `/logs/nom-de-votre-experience/`.
 
@@ -31,7 +30,7 @@ Tout d'abord, l'audio d'entrée est divisé en détectant des parties de silence
 
 ## étape 2b
 ### Extraire le pitch
-Extrait les informations de pitch des fichiers wav. Extraire les informations de pitch (=f0) en utilisant la méthode intégrée dans parselmouth ou pyworld et les sauvegarder dans `/logs/nom-de-votre-experience/2a_f0`. Convertissez ensuite logarithmiquement les informations de pitch en un entier entre 1 et 255 et sauvegardez-le dans `/logs/nom-de-votre-experience/2b-f0nsf`.
+AstraF0 enregistre la hauteur discrète (1–255) dans `2a_f0` et la fréquence continue (Hz) dans `2b-f0nsf`.
 
 ### Extraire l'empreinte de caractéristique
 Convertissez le fichier wav en incorporation à l'avance en utilisant HuBERT. Lisez le fichier wav sauvegardé dans `/logs/nom-de-votre-experience/1_16k_wavs`, convertissez le fichier wav en caractéristiques de dimension 256 avec HuBERT, et sauvegardez au format npy dans `/logs/nom-de-votre-experience/3_feature256`.
@@ -48,8 +47,7 @@ RVC commence à former le modèle à partir de poids pré-entraînés plutôt qu
 
 Par défaut :
 
-- Si vous considérez le pitch, il charge `rvc-location/pretrained/f0G40k.pth` et `rvc-location/pretrained/f0D40k.pth`.
-- Si vous ne considérez pas le pitch, il charge `rvc-location/pretrained/f0G40k.pth` et `rvc-location/pretrained/f0D40k.pth`.
+- V2 40 kHz: `assets/pretrained_v2/f0G40k.pth`, `assets/pretrained_v2/f0D40k.pth`
 
 Lors de l'apprentissage, les paramètres du modèle sont sauvegardés dans `logs/nom-de-votre-experience/G_{}.pth` et `logs/nom-de-votre-experience/D_{}.pth` pour chaque save_every_epoch, mais en spécifiant ce chemin, vous pouvez démarrer l'apprentissage. Vous pouvez redémarrer ou commencer à former à partir de poids de modèle appris lors d'une expérience différente.
 

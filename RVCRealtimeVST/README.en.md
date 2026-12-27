@@ -14,7 +14,7 @@ This directory does not include a Python runtime, RVC models, index files, train
 - 64-bit VST2 DLL
 - 64-bit VST3 bundle
 - Mono input/output, mono-to-stereo, and stereo input/output
-- RMVPE, FCPE, and PM F0 methods
+- [AstraF0](https://github.com/KdaiP/AstraF0) with automatic CUDA/CPU selection. Models without pitch guidance skip this step.
 - External 64-bit RVC Python runtime
 - `.pth` models and optional `.index` files
 - 64-bit VST hosts such as Studio One
@@ -186,12 +186,19 @@ powershell -ExecutionPolicy Bypass -File .\scripts\test-all.ps1 `
 
 ## RVC runtime requirements
 
+If the selected RVC root is missing `assets/astraf0.pt`, download the [official AstraF0 0.1.0 checkpoint](https://raw.githubusercontent.com/KdaiP/AstraF0/f1b4d62dc9e71cae825133b83aad1dfa58d81478/astraf0/astraf0.pt) and save it at that path. The Git repository omits this file.
+
+When upgrading to AstraF0, close the host and update both the RVC package and the plug-in. Replace the VST2 DLL together with the adjacent `RVCRealtime.resources` directory, or the entire `RVCRealtime.vst3` bundle for VST3. The previous worker uses a different calling convention.
+
 At runtime, the user must provide a separate RVC package containing both source code and a Python environment. At minimum, it must provide:
 
 ```text
 runtime/python.exe             64-bit Python
 configs/config.py
 infer/rtrvc.py
+infer/pitch.py
+infer/astraf0/                 AstraF0 inference code
+assets/astraf0.pt              AstraF0 weights
 tools/cuda_graph.py
 model files *.pth
 index files *.index            optional
@@ -249,7 +256,7 @@ The plug-in uses Unicode-safe Windows file APIs and supports non-ASCII usernames
 - Effective SOLA overlap: `min(Crossfade, 40 ms)`
 - Reported plug-in latency: twice the Block duration in sample frames
 
-Changes to Block, Crossfade, Context, sample rate, or runtime paths rebuild the Python worker. Pitch, Formant, Index, RMS Mix, Gate, and F0 method values are transferred through shared memory while the worker is running.
+Changes to Block, Crossfade, Context, sample rate, or runtime paths rebuild the Python worker. Pitch, Formant, Index, RMS Mix, and Gate values are transferred through shared memory while the worker is running.
 
 ## Troubleshooting
 

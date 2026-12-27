@@ -16,7 +16,7 @@ rvc_root/logs/experiment_name dizininde saklanan pth dosyaları paylaşım veya 
 
 Gelecekte, weights/exp_name.pth ve logs/exp_name/added_xxx.index birleştirilerek tek bir weights/exp_name.zip dosyasına dönüştürülecek ve manuel indeks girişi gereksinimini ortadan kaldıracaktır; bu nedenle pth dosyasını değil, farklı bir makinede eğitime devam etmek istemezseniz zip dosyasını paylaşın;
 
-Çıkarılmış modelleri zorlama çıkarım için logs klasöründen weights klasörüne birkaç yüz MB'lık pth dosyalarını kopyalamak/paylaşmak, eksik f0, tgt_sr veya diğer anahtarlar gibi hatalara neden olabilir. Smaller modeli manuel veya otomatik olarak çıkarmak için alttaki ckpt sekmesini kullanmanız gerekmektedir (eğer bilgi logs/exp_name içinde bulunuyorsa), pitch bilgisini ve hedef ses örnekleme oranı seçeneklerini seçmeli ve ardından daha küçük modele çıkarmalısınız. Çıkardıktan sonra weights klasöründe 60+ MB'lık bir pth dosyası olacaktır ve sesleri yeniden güncelleyebilirsiniz.<br>
+Çıkarım için ckpt sekmesinde G dosyasından küçük modeli dışa aktarın. Örnekleme hızını ve sürümü seçin. Perde bilgisi otomatik algılanır. Model `assets/weights/` dizinine kaydedilir.
 
 ## Q5: Bağlantı Hatası
 Büyük ihtimalle konsolu (siyah komut satırı penceresi) kapatmış olabilirsiniz.<br>
@@ -25,27 +25,10 @@ Büyük ihtimalle konsolu (siyah komut satırı penceresi) kapatmış olabilirsi
 Lütfen sistem LAN proxy/global proxy'sini devre dışı bırakın ve ardından sayfayı yenileyin.<br>
 
 ## Q7: WebUI Olmadan Nasıl Eğitim Yapılır ve Tahmin Yapılır?
-Eğitim komut dosyası:<br>
-Önce WebUI'de eğitimi çalıştırabilirsiniz, ardından veri seti önişleme ve eğitiminin komut satırı sürümleri mesaj penceresinde görüntülenecektir.<br>
 
-Tahmin komut dosyası:<br>
-https://huggingface.co/lj1995/VoiceConversionWebUI/blob/main/myinfer.py<br>
+Eğitim, çevrimdışı ve gerçek zamanlı dönüştürme için [AstraF0](https://github.com/KdaiP/AstraF0), CUDA veya CPU’yu otomatik seçer.
 
-
-örn:<br>
-
-runtime\python.exe myinfer.py 0 "E:\codes\py39\RVC-beta\todo-songs\1111.wav" "E:\codes\py39\logs\mi-test\added_IVF677_Flat_nprobe_7.index" harvest "test.wav" "weights/mi-test.pth" 0.6 cuda:0 True<br>
-
-
-f0up_key=sys.argv[1]<br>
-input_path=sys.argv[2]<br>
-index_path=sys.argv[3]<br>
-f0method=sys.argv[4]#harvest or pm<br>
-opt_path=sys.argv[5]<br>
-model_path=sys.argv[6]<br>
-index_rate=float(sys.argv[7])<br>
-device=sys.argv[8]<br>
-is_half=bool(sys.argv[9])<br>
+[CLI](../en/cli.md)
 
 ## Q8: Cuda Hatası/Cuda Bellek Yetersizliği
 Küçük bir ihtimalle CUDA konfigürasyonunda bir problem olabilir veya cihaz desteklenmiyor olabilir; daha muhtemel olarak yetersiz bellek olabilir (bellek yetersizliği).<br>
@@ -78,9 +61,7 @@ Eğer önceden eğitilmiş model ve tahmin kaynağının ton kalitesi, eğitim s
 Eğer eğitim seti iyi ses kalitesine ve uzun süreye sahipse, total_epoch'u artırın. Model, tahmin kaynağına ve önceden eğitilmiş alt modeline daha az başvurduğunda ve "ton sızıntısı" daha az olduğunda, indeks oranı önemli değil ve hatta indeks dosyası oluşturmak/paylaşmak gerekli değildir.<br>
 
 ## Q12: Tahmin Yaparken Hangi GPU'yu Seçmeli?
-config.py dosyasında "device cuda:" ardından kart numarasını seçin.<br>
-
-Kart numarası ile grafik kartı arasındaki eşleme, eğitim sekmesinin grafik kartı bilgileri bölümünde görülebilir.<br>
+RVC çıkarım aygıtını otomatik seçer. AstraF0 aynı CUDA aygıtını, CUDA kullanılamıyorsa CPU’yu kullanır. HuBERT’in GPU ayarı perde çıkarımını etkilemez.
 
 ## Q13: Eğitimin Ortasında Kaydedilen Model Nasıl Kullanılır?
 Kaydetme işlemini ckpt işleme sekmesinin altında yer alan model çıkarımı ile yapabilirsiniz.
@@ -88,7 +69,7 @@ Kaydetme işlemini ckpt işleme sekmesinin altında yer alan model çıkarımı 
 ## Q14: Dosya/Bellek Hatası (Eğitim Sırasında)?
 Çok fazla işlem ve yetersiz bellek olabilir. Bu sorunu düzeltebilirsiniz:
 
-1. "CPU İş Parçacıkları" alanındaki girişi azaltarak.
+1. Veri ön işleme için CPU işlem sayısını azaltarak.
 
 2. Eğitim verisini daha kısa ses dosyalarına önceden keserek.
 

@@ -307,10 +307,10 @@ def load_audio_tensor(file, sr, force_mono=True):
                 ) from ffmpeg_error
 
 
-def load_audio(file, sr, force_mono=True):
+def load_audio(file, sr, force_mono=True, *, force_cpu=False):
     """Load float32 audio; mono is [T], preserved channels are [C, T]."""
     file = clean_path(file)  # 防止小白拷路径头尾带了空格和"和回车
-    if _USE_TORCHAUDIO_GPU:
+    if _USE_TORCHAUDIO_GPU and not force_cpu:
         try:
             return _load_audio_torchaudio_gpu(file, sr, force_mono=force_mono)
         except Exception as torchaudio_error:

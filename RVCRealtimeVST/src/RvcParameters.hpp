@@ -14,7 +14,7 @@ enum ParameterId : uint32_t {
     kParamBlockMs,
     kParamCrossfadeMs,
     kParamExtraMs,
-    kParamF0Method,
+    kParamReserved9,
     kParamDryWet,
     kParamOutputGain,
     kParamStatus,
@@ -49,7 +49,6 @@ inline constexpr const char* threshold = "threshold";
 inline constexpr const char* blockMs = "block_ms";
 inline constexpr const char* crossfadeMs = "crossfade_ms";
 inline constexpr const char* extraMs = "extra_ms";
-inline constexpr const char* f0Method = "f0_method";
 inline constexpr const char* dryWet = "mix";
 inline constexpr const char* outputGain = "output_gain";
 } // namespace ids

@@ -153,7 +153,8 @@ RVCRealtime::RVCRealtime(const InstanceInfo& info)
   GetParam(kBlockMs)->InitInt("Block", 130, 20, 1000, "ms");
   GetParam(kCrossfadeMs)->InitInt("Crossfade", 80, 10, 100, "ms");
   GetParam(kExtraMs)->InitInt("Context", 2000, 500, 3000, "ms");
-  GetParam(kF0Method)->InitEnum("F0 Method", 0, {"RMVPE", "FCPE", "PM"});
+  // Preserve parameter 9 for Mix/Output automation and serialized DAW sessions.
+  GetParam(kReserved9)->InitBool("Reserved", false, "", IParam::kFlagCannotAutomate);
   GetParam(kDryWet)->InitDouble("Mix", 100.0, 0.0, 100.0, 0.1, "%");
   GetParam(kOutputGain)->InitDouble("Output", 0.0, -18.0, 12.0, 0.1, "dB");
 
@@ -253,12 +254,10 @@ RVCRealtime::RVCRealtime(const InstanceInfo& info)
                                                    sliders[i].label, style, true, EDirection::Horizontal));
     }
 
-    // Bottom row: F0 method, output gain, engine toggle — one shared baseline
+    // Bottom row: pitch engine, output gain, engine toggle.
     const float bottomY = 566.f, bottomHeight = 44.f;
-    graphics->AttachControl(new ITextControl(IRECT(30, bottomY, 100, bottomY + bottomHeight), "F0 METHOD",
-                                              IText(12.f, kMuted, "Roboto-Regular", EAlign::Near)));
-    graphics->AttachControl(new IVMenuButtonControl(IRECT(104, bottomY, 236, bottomY + bottomHeight), kF0Method,
-                                                    "", style));
+    graphics->AttachControl(new ITextControl(IRECT(30, bottomY, 236, bottomY + bottomHeight), "AstraF0  /  AUTO",
+                                              IText(14.f, kMuted, "Roboto-Regular", EAlign::Near)));
     graphics->AttachControl(new IPanelControl(IRECT(258, bottomY, 560, bottomY + bottomHeight), kPanel));
     graphics->AttachControl(new RVCSliderControl(IRECT(266, bottomY + 2, 552, bottomY + bottomHeight - 2), kOutputGain,
                                                  "OUTPUT", style, true, EDirection::Horizontal));
@@ -283,7 +282,7 @@ void RVCRealtime::OnReset()
 
 void RVCRealtime::OnParamChange(const int paramIdx)
 {
-  if (paramIdx < 0 || paramIdx >= kNumParams)
+  if (paramIdx < 0 || paramIdx >= kNumParams || paramIdx == kReserved9)
     return;
   double value = GetParam(paramIdx)->Value();
   if (paramIdx == kDryWet)

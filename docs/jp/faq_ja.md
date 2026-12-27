@@ -17,7 +17,7 @@ ffmpeg は空白や()などの特殊文字を含むパスを読み込む際に f
 
 rvc_root/logs/実験名の下に保存されている pth は、推論に使用するために共有するためのものではなく、実験の状態を保存して再現およびトレーニングを続けるためのものです。共有するためのモデルは、weights フォルダの下にある 60MB 以上の pth ファイルです。<br>
    今後、weights/exp_name.pth と logs/exp_name/added_xxx.index を組み合わせて weights/exp_name.zip にパッケージ化し、インデックスの記入ステップを省略します。その場合、zip ファイルを共有し、pth ファイルは共有しないでください。別のマシンでトレーニングを続ける場合を除きます。<br>
-  logs フォルダの数百 MB の pth ファイルを weights フォルダにコピー/共有して推論に強制的に使用すると、f0、tgt_sr などのさまざまなキーが存在しないというエラーが発生する可能性があります。ckpt タブの一番下で、音高、目標オーディオサンプリングレートを手動または自動（ローカルの logs に関連情報が見つかる場合は自動的に）で選択してから、ckpt の小型モデルを抽出する必要があります（入力パスに G で始まるものを記入）。抽出が完了すると、weights フォルダに 60MB 以上の pth ファイルが表示され、音色をリフレッシュした後に使用できます。<br>
+推論には ckpt タブで G ファイルから小型モデルを抽出してください。サンプルレートとバージョンを確認します。音高ガイドは自動判定され、モデルが `assets/weights/` に保存されます。
 
 ## Q5: Connection Error
 
@@ -31,25 +31,9 @@ rvc_root/logs/実験名の下に保存されている pth は、推論に使用�
 
 ## Q7: WebUI を使わずにコマンドでトレーニングや推論を行うには
 
-トレーニングスクリプト：<br>
-まず WebUI を実行し、メッセージウィンドウにデータセット処理とトレーニング用のコマンドラインが表示されます。<br>
+学習・オフライン推論・リアルタイム変換の音高抽出に [AstraF0](https://github.com/KdaiP/AstraF0) を使用し、CUDA または CPU を自動選択します。
 
-推論スクリプト：<br>
-https://huggingface.co/lj1995/VoiceConversionWebUI/blob/main/myinfer.py<br>
-
-例：<br>
-
-runtime\python.exe myinfer.py 0 "E:\codes\py39\RVC-beta\todo-songs\1111.wav" "E:\codes\py39\logs\mi-test\added_IVF677_Flat_nprobe_7.index" harvest "test.wav" "weights/mi-test.pth" 0.6 cuda:0 True<br>
-
-f0up_key=sys.argv[1]<br>
-input_path=sys.argv[2]<br>
-index_path=sys.argv[3]<br>
-f0method=sys.argv[4]#harvest or pm<br>
-opt_path=sys.argv[5]<br>
-model_path=sys.argv[6]<br>
-index_rate=float(sys.argv[7])<br>
-device=sys.argv[8]<br>
-is_half=bool(sys.argv[9])<br>
+[CLI](../en/cli.md)
 
 ## Q8: Cuda error/Cuda out of memory
 
@@ -78,8 +62,7 @@ is_half=bool(sys.argv[9])<br>
 
 ## Q11: 推論時に GPU をどのように選択するか
 
-config.py ファイルの device cuda:の後にカード番号を選択します。
-カード番号とグラフィックカードのマッピング関係は、トレーニングタブのグラフィックカード情報欄で確認できます。
+RVC が推論デバイスを自動選択します。AstraF0 は同じ CUDA デバイスを使い、利用できない場合は CPU で動作します。HuBERT の GPU 設定は音高抽出に影響しません。
 
 ## Q12: トレーニング中に保存された pth ファイルをどのように推論するか
 
@@ -94,7 +77,7 @@ ckpt タブの一番下で小型モデルを抽出します。
 
 プロセスが多すぎてメモリがオーバーフローしました。以下の方法で解決できるかもしれません。
 
-1. 「音高抽出とデータ処理に使用する CPU プロセス数」を適宜下げます。
+1. 「データ前処理に使用するCPUプロセス数」を適宜下げます。
 2. トレーニングセットのオーディオを手動でカットして、あまり長くならないようにします。
 
 ## Q15: 途中でデータを追加してトレーニングする方法
@@ -119,4 +102,4 @@ wavs16k フォルダーの下で、他のファイルよりも明らかに小さ
 
 ## Q18: RuntimeError: テンソル a のサイズ（24）は、非シングルトン次元 2 でテンソル b（16）のサイズと一致する必要があります
 
-トレーニング中にサンプリングレートを変更してはいけません。変更する必要がある場合は、実験名を変更して最初からトレーニングする必要があります。もちろん、前回抽出した音高と特徴（0/1/2/2b フォルダ）をコピーしてトレーニングプロセスを加速することもできます。
+サンプリングレートを変更する場合は、新しい実験名で前処理と特徴量抽出をやり直してください。

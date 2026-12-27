@@ -16,7 +16,7 @@ Les fichiers pth stockés dans rvc_root/logs/nom_de_l'expérience ne sont pas de
 
 À l'avenir, les poids/nom_de_l'expérience.pth et les logs/nom_de_l'expérience/ajouté_xxx.index seront fusionnés en un seul fichier poids/nom_de_l'expérience.zip pour éliminer le besoin d'une entrée d'index manuelle ; partagez donc le fichier zip, et non le fichier pth, sauf si vous souhaitez continuer l'entraînement sur une machine différente ;
 
-Copier/partager les fichiers pth de plusieurs centaines de Mo du dossier des logs au dossier des poids pour une inférence forcée peut entraîner des erreurs telles que des f0, tgt_sr, ou d'autres clés manquantes. Vous devez utiliser l'onglet ckpt en bas pour sélectionner manuellement ou automatiquement (si l'information se trouve dans les logs/nom_de_l'expérience), si vous souhaitez inclure les informations sur la hauteur et les options de taux d'échantillonnage audio cible, puis extraire le modèle plus petit. Après extraction, il y aura un fichier pth de 60+ MB dans le dossier des poids, et vous pouvez actualiser les voix pour l'utiliser.<br>
+Pour la conversion, exportez le modèle compact à partir du fichier G dans l’onglet ckpt. Vérifiez la fréquence et la version. Le guidage de hauteur est détecté automatiquement. Le résultat est enregistré dans `assets/weights/`.
 
 ## Q5: Erreur de connexion.
 Il se peut que vous ayez fermé la console (fenêtre de ligne de commande noire).<br>
@@ -25,79 +25,10 @@ Il se peut que vous ayez fermé la console (fenêtre de ligne de commande noire)
 Veuillez désactiver le proxy système LAN/proxy global puis rafraîchir.<br>
 
 ## Q7: Comment s'entraîner et déduire sans le WebUI ?
-Script d'entraînement :<br>
-Vous pouvez d'abord lancer l'entraînement dans WebUI, et les versions en ligne de commande de la préparation du jeu de données et de l'entraînement seront affichées dans la fenêtre de message.<br>
 
-Script d'inférence :<br>
-https://huggingface.co/lj1995/VoiceConversionWebUI/blob/main/myinfer.py<br>
+Entraînement et conversion hors ligne ou en temps réel : [AstraF0](https://github.com/KdaiP/AstraF0) sélectionne automatiquement CUDA ou le CPU.
 
-Par exemple :<br>
-
-runtime\python.exe myinfer.py 0 "E:\codes\py39\RVC-beta\todo-songs\1111.wav" "E:\codes\py39\logs\mi-test\added_IVF677_Flat_nprobe_7.index" récolte "test.wav" "weights/mi-test.pth" 0.6 cuda:0 True<br>
-
-f0up_key=sys.argv[1]<br>
-input_path=sys.argv[2]<br>
-index_path=sys.argv[3]<br>
-f0method=sys.argv[4]#récolte ou pm<br>
-opt_path=sys.argv[5]<br>
-model_path=sys.argv[6]<br>
-index_rate=float(sys.argv[7])<br>
-device=sys.argv[8]<br>
-is_half=bool(sys.argv[9])<br>
-
-### Explication des arguments :
-
-1. **Numéro de voix cible** : `0` (dans cet exemple)
-2. **Chemin du fichier audio d'entrée** : `"C:\ YOUR PATH FOR THE ROOT (RVC0813Nvidia)\INPUTS_VOCAL\vocal.wav"`
-3. **Chemin du fichier index** : `"C:\ YOUR PATH FOR THE ROOT (RVC0813Nvidia)\logs\Hagrid.index"`
-4. **Méthode pour l'extraction du pitch (F0)** : `harvest` (dans cet exemple)
-5. **Chemin de sortie pour le fichier audio traité** : `"C:\ YOUR PATH FOR THE ROOT (RVC0813Nvidia)\INPUTS_VOCAL\test.wav"`
-6. **Chemin du modèle** : `"C:\ YOUR PATH FOR THE ROOT (RVC0813Nvidia)\weights\HagridFR.pth"`
-7. **Taux d'index** : `0.6` (dans cet exemple)
-8. **Périphérique pour l'exécution (GPU/CPU)** : `cuda:0` pour une carte NVIDIA, par exemple.
-9. **Protection des droits d'auteur (True/False)**.
-
-<!-- Pour myinfer nouveau models :
-
-runtime\python.exe myinfer.py 0 "C:\ YOUR PATH FOR THE ROOT (RVC0813Nvidia)\INPUTS_VOCAL\vocal.wav" "C:\ YOUR PATH FOR THE ROOT (RVC0813Nvidia)\logs\Hagrid.index" harvest "C:\ YOUR PATH FOR THE ROOT (RVC0813Nvidia)\INPUTS_VOCAL\test.wav" "C:\ YOUR PATH FOR THE ROOT (RVC0813Nvidia)\weights\HagridFR.pth" 0.6 cuda:0 True 5 44100 44100 1.0 1.0 True
-
-
-f0up_key=sys.argv[1]                     
-input_path = sys.argv[2]                 
-index_path = sys.argv[3]                 
-f0method = sys.argv[4]                   
-opt_path = sys.argv[5]                   
-model_path = sys.argv[6]                 
-index_rate = float(sys.argv[7])          
-device = sys.argv[8]                     
-is_half = bool(sys.argv[9])              
-filter_radius = int(sys.argv[10])        
-tgt_sr = int(sys.argv[11])               
-resample_sr = int(sys.argv[12])          
-rms_mix_rate = float(sys.argv[13])       
-version = sys.argv[14]                   
-protect = sys.argv[15].lower() == 'false' # change for true if needed
-
-### Explication des arguments :
-
-1. **Numéro de voix cible** : `0` (dans cet exemple)
-2. **Chemin du fichier audio d'entrée** : `"C:\ YOUR PATH FOR THE ROOT (RVC0813Nvidia)\INPUTS_VOCAL\vocal.wav"`
-3. **Chemin du fichier index** : `"C:\ YOUR PATH FOR THE ROOT (RVC0813Nvidia)\logs\Hagrid.index"`
-4. **Méthode pour l'extraction du pitch (F0)** : `harvest` (dans cet exemple)
-5. **Chemin de sortie pour le fichier audio traité** : `"C:\ YOUR PATH FOR THE ROOT (RVC0813Nvidia)\INPUTS_VOCAL\test.wav"`
-6. **Chemin du modèle** : `"C:\ YOUR PATH FOR THE ROOT (RVC0813Nvidia)\weights\HagridFR.pth"`
-7. **Taux d'index** : `0.6` (dans cet exemple)
-8. **Périphérique pour l'exécution (GPU/CPU)** : `cuda:0` pour une carte NVIDIA, par exemple.
-9. **Protection des droits d'auteur (True/False)**.
-10. **Rayon du filtre** : `5` (dans cet exemple)
-11. **Taux d'échantillonnage cible** : `44100` (dans cet exemple)
-12. **Taux d'échantillonnage pour le rééchantillonnage** : `44100` (dans cet exemple)
-13. **Taux de mixage RMS** : `1.0` (dans cet exemple)
-14. **Version** : `1.0` (dans cet exemple)
-15. **Protection** : `True` (dans cet exemple)
-
-Assurez-vous de remplacer les chemins par ceux correspondant à votre configuration et d'ajuster les autres paramètres selon vos besoins.
--->
+[CLI](../en/cli.md)
 
 ## Q8: Erreur Cuda/Mémoire Cuda épuisée.
 Il y a une faible chance qu'il y ait un problème avec la configuration CUDA ou que le dispositif ne soit pas pris en charge ; plus probablement, il n'y a pas assez de mémoire (manque de mémoire).<br>
@@ -127,9 +58,7 @@ Le taux d'index est utilisé pour réduire/résoudre le problème de la fuite de
 Si le jeu d'entraînement a une bonne qualité audio et une longue durée, augmentez le total_epoch, lorsque le modèle lui-même est moins susceptible de se référer à la source déduite et au modèle sous-jacent pré-entraîné, et qu'il y a peu de "fuite de ton", le taux d'index n'est pas important et vous pouvez même ne pas créer/partager le fichier index.<br>
 
 ## Q12: Comment choisir le gpu lors de l'inférence ?
-Dans le fichier config.py, sélectionnez le numéro de carte après "device cuda:".<br>
-
-La correspondance entre le numéro de carte et la carte graphique peut être vue dans la section d'information de la carte graphique de l'onglet d'entraînement.<br>
+RVC sélectionne automatiquement le périphérique d’inférence. AstraF0 utilise le GPU CUDA sélectionné ou, à défaut, le CPU. Le choix du GPU pour HuBERT ne change pas l’extraction de la hauteur.
 
 ## Q13: Comment utiliser le modèle sauvegardé au milieu de l'entraînement ?
 Sauvegardez via l'extraction de modèle en bas de l'onglet de traitement ckpt.
@@ -137,7 +66,7 @@ Sauvegardez via l'extraction de modèle en bas de l'onglet de traitement ckpt.
 ## Q14: Erreur de fichier/erreur de mémoire (lors de l'entraînement) ?
 Il y a trop de processus et votre mémoire n'est pas suffisante. Vous pouvez le corriger en :
 
-1. Diminuer l'entrée dans le champ "Threads of CPU".
+1. Réduire le nombre de processus CPU pour le prétraitement des données.
 
 2. Pré-découper le jeu d'entraînement en fichiers audio plus courts.
 
@@ -165,5 +94,5 @@ Supprimez les fichiers wav dont la taille est nettement inférieure à celle des
 
 ## Q18: RuntimeError: La taille du tensor a (24) doit correspondre à la taille du tensor b (16) à la dimension non-singleton 2
 
-Ne changez pas le taux d'échantillonnage puis continuez l'entraînement. S'il est nécessaire de changer, le nom de l'expérience doit être modifié et le modèle sera formé à partir de zéro. Vous pouvez également copier les hauteurs et caractéristiques (dossiers 0/1/2/2b) extraites la dernière fois pour accélérer le processus d'entraînement.
+Pour changer de fréquence d’échantillonnage, créez une nouvelle expérience, relancez le prétraitement et extrayez à nouveau les caractéristiques.
 

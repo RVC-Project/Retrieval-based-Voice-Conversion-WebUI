@@ -14,7 +14,7 @@ RVC Realtime VST 是面向 Windows x64 的实时变声插件工程，可从同�
 - 64 位 VST2 DLL
 - 64 位 VST3 bundle
 - Mono 输入输出、Mono 到 Stereo、Stereo 输入输出
-- RMVPE、FCPE、PM 三种 F0 方法
+- 内置 [AstraF0](https://github.com/KdaiP/AstraF0) 提取音高，自动选择 CUDA 或 CPU，兼容无音高模型
 - 外部 64 位 RVC Python runtime
 - `.pth` 模型和可选 `.index` 文件
 - Studio One 等 64 位 VST 宿主
@@ -186,12 +186,19 @@ powershell -ExecutionPolicy Bypass -File .\scripts\test-all.ps1 `
 
 ## RVC 运行环境要求
 
+如果所选的 RVC 根目录缺少 `assets/astraf0.pt`，请下载 [AstraF0 0.1.0 官方权重](https://raw.githubusercontent.com/KdaiP/AstraF0/f1b4d62dc9e71cae825133b83aad1dfa58d81478/astraf0/astraf0.pt) 并保存到该路径。Git 仓库不含此文件。
+
+升级到 AstraF0 时，关闭宿主后同步更新整合包与插件。VST2 请同时替换 DLL 和同级 `RVCRealtime.resources`；VST3 请替换整个 `RVCRealtime.vst3` 文件夹。旧版 worker 的调用参数与新版不同。
+
 插件运行时需要用户另外准备包含源码和 Python 环境的 RVC 整合包。至少需要：
 
 ```text
 runtime/python.exe             64 位 Python
 configs/config.py
 infer/rtrvc.py
+infer/pitch.py
+infer/astraf0/                 AstraF0 推理代码
+assets/astraf0.pt              AstraF0 权重
 tools/cuda_graph.py
 模型文件 *.pth
 索引文件 *.index              可选
@@ -249,7 +256,7 @@ RVCRealtime.vst3/Contents/Resources/worker/rvc_worker.py
 - 实际 SOLA overlap：`min(Crossfade, 40 ms)`
 - 插件报告延迟：两倍 Block 对应的采样帧数
 
-Block、Crossfade、Context、采样率或运行路径变化会重建 Python worker。Pitch、Formant、Index、RMS Mix、Gate 和 F0 方法会在运行期间通过共享内存传递。
+Block、Crossfade、Context、采样率或运行路径变化会重建 Python worker。Pitch、Formant、Index、RMS Mix 和 Gate 会在运行期间通过共享内存传递。
 
 ## 常见问题
 
