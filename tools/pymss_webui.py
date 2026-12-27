@@ -319,11 +319,13 @@ class MSSTBatchSeparator:
 
         parsed_device = torch.device(config.device)
         use_cuda = parsed_device.type == "cuda"
+        use_amp = use_cuda and config.is_half
         use_dml = parsed_device.type == "privateuseone"
         model_dtype = _normalize_dml_model_dtype(model_dtype) if use_dml else "auto"
         device_id = parsed_device.index if use_cuda and parsed_device.index is not None else 0
         pymss_device = str(parsed_device) if use_dml else ("cuda" if use_cuda else "cpu")
-        batch_size = 1 if use_dml else spec.batch_size
+        # Keep FP32 separation within the VRAM budget of older CUDA cards.
+        batch_size = 1 if use_dml or (use_cuda and not use_amp) else spec.batch_size
         chunk_size = DML_CHUNK_SIZE if use_dml else 352800
         overlap_size = DML_OVERLAP_SIZE if use_dml else spec.overlap_size
         self._load_audio = load_audio
@@ -350,12 +352,11 @@ class MSSTBatchSeparator:
                     "overlap_size": overlap_size,
                     "standardize": False,
                     "normalize": False,
-                    "use_amp": bool(config.is_half and use_cuda),
+                    "use_amp": use_amp,
                     "model_dtype": model_dtype,
                     "cuda_attention_backend": "default",
                 },
             )
-            self.separator.config.training.use_amp = bool(config.is_half and use_cuda)
             model = getattr(self.separator, "model", None)
             model = getattr(model, "module", model)
             parameter = next(model.parameters(), None) if model is not None else None
@@ -382,7 +383,7 @@ class MSSTBatchSeparator:
             spec.model_id,
             self.separator.device,
             self.model_dtype,
-            bool(config.is_half and use_cuda),
+            use_amp,
         )
 
     def __enter__(self):

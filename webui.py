@@ -768,6 +768,8 @@ def train_task_stopped(state):
 
 
 def start_train_process(state, cmd):
+    # @lsaa4 (#2887): run modules from the project root so train/train.py
+    # cannot shadow the train package when using a system Python.
     # Pass each path as a separate argument, including trailing Windows backslashes.
     cmd = [str(value) for value in cmd]
     kwargs = {"shell": False, "cwd": now_dir}

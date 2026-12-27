@@ -451,7 +451,7 @@ def _coerce_mps_float64(module):
 
 
 def _coerce_low_precision_to_float32(module):
-    """Run CPU and DirectML inference in float32 for low-precision checkpoints."""
+    """Promote low-precision checkpoint parameters and buffers for FP32 inference."""
     for child in module.modules():
         for name, param in list(child._parameters.items()):
             if param is not None and param.dtype in {torch.float16, torch.bfloat16}:
@@ -1181,7 +1181,11 @@ class MSSeparator:
         model_dtype = _normalize_model_dtype(config.inference.get("model_dtype", "auto"))
         if device_type == "mps":
             _coerce_mps_float64(model)
-        if device_type == "cpu":
+        # @fenglanX (#2885): assign=True preserves FP16 checkpoint weights, but
+        # CUDA without autocast feeds FP32 features to the attention layers.
+        if device_type == "cpu" or (
+            device_type == "cuda" and not config.training.get("use_amp", True)
+        ):
             _coerce_low_precision_to_float32(model)
         elif device_type == "privateuseone":
             if model_dtype == "float16":
@@ -1322,6 +1326,10 @@ class MSSeparator:
             if key not in PASSTHROUGH_INFERENCE_PARAMS:
                 value = float(value) if key in {"post_process_threshold", "overlap"} else int(value)
             config[section][key] = value
+            if key == "use_amp":
+                # VR reads inference.use_amp; demix reads training.use_amp.
+                # Resolve the override before choosing the model precision.
+                config.training.use_amp = value
         return config
 
     def _save_output(self, instr, audio, sr, file_name, save_dir):

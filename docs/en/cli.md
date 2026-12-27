@@ -15,7 +15,7 @@ Set-Location "<RVC_PROJECT_ROOT>"
 Select either the bundled Python runtime or a system Python that has the project dependencies installed. Keep one assignment:
 
 ```powershell
-$PYTHON = "runtime\python.exe"  # Bundled Python
+$PYTHON = ".\runtime\python.exe"  # Bundled Python
 # $PYTHON = "python"            # System Python
 & $PYTHON --version
 ```
@@ -41,13 +41,14 @@ Use single-speaker mode for one voice. Use multi-speaker mode when several named
 
 The stages are dataset preprocessing, F0 extraction, HuBERT feature extraction, model training, and index training.
 
-Run modules from the project root with `-m` and named arguments. The positional examples below still work. Each module supports `--help`.
+Run training modules from the project root with `-m`. This lets Python find packages such as `infer` and prevents `train/train.py` from shadowing the `train` package. You don't need to set `PYTHONPATH`. Each module supports `--help`, and legacy positional arguments still work.
 
 ```powershell
 & $PYTHON -m train.preprocess --input "DATASET_DIRECTORY" --sr 40000 --workers 8 --exp-dir "logs\EXPERIMENT" --seconds 3.7
 & $PYTHON -m train.dataset.extract_f0 --exp-dir "logs\EXPERIMENT"
 & $PYTHON -m train.dataset.extract_hubert_feature --device cuda --gpu 0 --version v2 --exp-dir "logs\EXPERIMENT" --half true
-# Prepare the config and file list, then train the model before building the index:
+# Prepare config.json and filelist.txt as described below before training the model and index:
+& $PYTHON -m train.train -e "EXPERIMENT" -sr 40k -bs 8 -g 0 -te 200 -se 5 -pg assets\pretrained_v2\f0G40k.pth -pd assets\pretrained_v2\f0D40k.pth -l 0 -c 0 -sw 1 -v v2
 & $PYTHON -m train.train_index --experiment "EXPERIMENT" --version v2 --output "assets\indices" --workers 8 --mode single
 ```
 
@@ -59,10 +60,10 @@ Run modules from the project root with `-m` and named arguments. The positional 
 ### Single-speaker preprocessing
 
 ```powershell
-& $PYTHON train\preprocess.py "DATASET_DIRECTORY" 40000 8 "logs\EXPERIMENT" False 3.7
+& $PYTHON -m train.preprocess --input "DATASET_DIRECTORY" --sr 40000 --workers 8 --exp-dir "logs\EXPERIMENT" --seconds 3.7
 ```
 
-The arguments are input directory, sample rate, worker count, experiment directory, disable-multiprocessing flag, and slicing parameter.
+`--seconds` sets the slice duration in seconds. Append `--noparallel` to disable multiprocessing.
 
 ### Multi-speaker manifest and preprocessing
 
@@ -89,24 +90,24 @@ Reads audio from `1_16k_wavs` in 10 ms hops and fills gaps with `np.interp`. Dis
 CUDA:
 
 ```powershell
-& $PYTHON train\dataset\extract_hubert_feature.py cuda:0 1 0 0 "logs\EXPERIMENT" v2 true
+& $PYTHON -m train.dataset.extract_hubert_feature --device cuda --gpu 0 --version v2 --exp-dir "logs\EXPERIMENT" --half true
 ```
 
 CPU:
 
 ```powershell
-& $PYTHON train\dataset\extract_hubert_feature.py cpu 1 0 "logs\EXPERIMENT" v2 false
+& $PYTHON -m train.dataset.extract_hubert_feature --device cpu --version v2 --exp-dir "logs\EXPERIMENT" --half false
 ```
 
 DirectML:
 
 ```powershell
-& $PYTHON train\dataset\extract_hubert_feature.py privateuseone:0 1 0 "logs\EXPERIMENT" v2 false
+& $PYTHON -m train.dataset.extract_hubert_feature --device privateuseone:0 --version v2 --exp-dir "logs\EXPERIMENT" --half false
 ```
 
 ### Prepare `config.json` and `filelist.txt`
 
-Before starting `train.py`, these files must exist:
+Before running `-m train.train`, prepare these files:
 
 ```text
 logs\EXPERIMENT\config.json
@@ -139,7 +140,7 @@ The trainer infers the model architecture from the filelist. Legacy non-pitch fi
 }
 ```
 
-The WebUI Model Training and One-click Training actions generate both files automatically. A pure CLI workflow prepares them before invoking `train.py`.
+The WebUI Model Training and One-click Training actions generate both files automatically. For a CLI-only workflow, prepare them before running `-m train.train`.
 
 To resume a legacy experiment without pitch guidance, keep its original `filelist.txt` and `config.json` and omit `-pg` and `-pd` from the command below. Training resumes at the epoch following the latest matching `G_*.pth` and `D_*.pth` pair. Set `-te` to the desired total epoch count. Use a new experiment name for pitch-guided training in WebUI.
 
@@ -171,13 +172,13 @@ Common options:
 Single-speaker:
 
 ```powershell
-& $PYTHON train\train_index.py "EXPERIMENT" v2 "assets\indices" 8 single
+& $PYTHON -m train.train_index --experiment "EXPERIMENT" --version v2 --output "assets\indices" --workers 8 --mode single
 ```
 
 Multi-speaker:
 
 ```powershell
-& $PYTHON train\train_index.py "EXPERIMENT" v2 "assets\indices" 8 multi
+& $PYTHON -m train.train_index --experiment "EXPERIMENT" --version v2 --output "assets\indices" --workers 8 --mode multi
 ```
 
 Multi-speaker mode does not merge every speaker's features into one index. The script groups features by speaker ID and separately creates `total_fea_spkid<ID>.npy`, `trained_..._spkid<ID>.index`, and `added_..._spkid<ID>.index` for each speaker. Every speaker in the model therefore has its own index; after selecting a speaker for inference, use the added index for that ID.
@@ -185,7 +186,7 @@ Multi-speaker mode does not merge every speaker's features into one index. The s
 Automatic manifest detection:
 
 ```powershell
-& $PYTHON train\train_index.py "EXPERIMENT" v2 "assets\indices" 8 auto
+& $PYTHON -m train.train_index --experiment "EXPERIMENT" --version v2 --output "assets\indices" --workers 8 --mode auto
 ```
 
 ## Offline inference CLI
