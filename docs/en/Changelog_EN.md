@@ -1,3 +1,23 @@
+### 2026-12-27
+
+#### New features and performance improvements
+
+- Training, offline inference, real-time voice conversion and VST plugins now use AstraF0 for pitch extraction. RVC automatically selects CUDA or CPU.
+- Improved AstraF0 performance on CPUs. Real-time voice conversion now warms up the model at startup and supports CUDA Graph acceleration on compatible GPUs.
+
+#### Bug fixes
+
+- Fixed training errors caused by stereo audio and clips that were too short (#2847).
+- Fixed problems regenerating training features when cached data was stale or corrupted (#2850).
+- Fixed a precision mismatch during PyMSS vocal separation on some NVIDIA GPUs and reduced VRAM usage in full-precision mode (#2885).
+- Fixed Python module import errors affecting all five actions on the training page (#2887).
+- Fixed mismatched checkpoints and repeated epochs when resuming training.
+- Improved DirectML inference compatibility and handling of file paths and text encodings on Windows.
+
+#### Smaller installation packages
+
+- Removed RMVPE and FCPE model weights and their unused dependencies.
+
 ### 2026-07-23
 - Replaced the vocal and accompaniment separation backend from UVR5 with PyMSS, with support for interrupting separation during inference (a better vocal separation algorithm can significantly improve inference quality).
 - Optimized input audio loading and resampling to use GPU processing when possible, improving inference efficiency and reducing CPU usage.

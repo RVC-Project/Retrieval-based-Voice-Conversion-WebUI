@@ -1,3 +1,23 @@
+### 2026-12-27
+
+#### Yeni özellikler ve performans iyileştirmeleri
+
+- Eğitimde, çevrimdışı çıkarımda, gerçek zamanlı ses dönüştürmede ve VST eklentilerinde ses perdesini belirlemek için artık AstraF0 kullanılıyor. RVC, CUDA ile CPU arasında otomatik seçim yapıyor.
+- AstraF0 ile CPU üzerinde çıkarım hızlandırıldı. Gerçek zamanlı ses dönüştürme için model başlangıçta ısıtılıyor ve uyumlu GPU’larda CUDA Graph hızlandırması destekleniyor.
+
+#### Hata düzeltmeleri
+
+- Stereo ses dosyalarının ve çok kısa ses kliplerinin yol açtığı eğitim hataları giderildi (#2847).
+- Önbellekteki veriler güncelliğini yitirdiğinde veya bozulduğunda eğitim özelliklerinin yeniden çıkarılması sırasında oluşan hatalar giderildi (#2850).
+- Bazı NVIDIA ekran kartlarında PyMSS ile vokal ayırırken oluşan hassasiyet uyuşmazlığı giderildi ve tam hassasiyet modunda VRAM kullanımı azaltıldı (#2885).
+- Eğitim sayfasındaki beş düğmenin tümünü etkileyen Python modülü içe aktarma hataları giderildi (#2887).
+- Eğitime devam ederken kontrol noktalarının eşleşmemesi ve aynı eğitim turunun tekrarlanması sorunları giderildi.
+- DirectML ile çıkarım uyumluluğu artırıldı. Windows’ta dosya yolları ve karakter kodlamalarının işlenmesi iyileştirildi.
+
+#### Dağıtım paketlerinin küçültülmesi
+
+- RMVPE ve FCPE model ağırlıkları ile artık gerekmeyen ilgili bağımlılıklar kaldırıldı.
+
 ### 2026-07-23
 - Vokal ve eşlik ayırma arka ucu UVR5'ten PyMSS'ye geçirildi ve çıkarım sırasında ayırma işleminin kesilmesi desteklendi (daha iyi bir vokal ayırma algoritması çıkarım kalitesini önemli ölçüde iyileştirebilir).
 - Giriş sesinin okunması ve yeniden örneklenmesi, mümkün olduğunda GPU üzerinde işlenecek şekilde optimize edildi; böylece çıkarım verimliliği artırıldı ve CPU kullanımı azaltıldı.

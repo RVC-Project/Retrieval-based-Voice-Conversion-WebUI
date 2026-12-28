@@ -1,3 +1,23 @@
+### 2026-12-27
+
+#### Nouveautés et améliorations des performances
+
+- L’entraînement, l’inférence hors ligne, la conversion vocale en temps réel et les plugins VST utilisent désormais AstraF0 pour estimer la fréquence fondamentale de la voix. RVC choisit automatiquement entre CUDA et le processeur.
+- Optimisation de l’inférence d’AstraF0 sur le processeur. La conversion vocale en temps réel prend en charge le préchauffage du modèle au démarrage et l’accélération par CUDA Graph sur les GPU compatibles.
+
+#### Corrections de bugs
+
+- Correction des erreurs d’entraînement liées aux fichiers audio stéréo et aux extraits trop courts (#2847).
+- Correction des erreurs lors d’une nouvelle extraction des caractéristiques d’entraînement lorsque les données en cache étaient obsolètes ou corrompues (#2850).
+- Correction d’un conflit de précision lors de la séparation des voix avec PyMSS sur certaines cartes NVIDIA et réduction de la consommation de mémoire vidéo en mode FP32 (#2885).
+- Correction des erreurs d’importation de modules Python qui affectaient les cinq actions de la page d’entraînement (#2887).
+- Correction des problèmes de points de contrôle incompatibles et de répétition d’époques à la reprise de l’entraînement.
+- Amélioration de la compatibilité de l’inférence avec DirectML et de la gestion des chemins et des encodages de fichiers sous Windows.
+
+#### Allègement des paquets d’installation
+
+- Suppression des poids des modèles RMVPE et FCPE ainsi que des dépendances devenues inutiles.
+
 ### 2026-07-23
 - Remplacement du moteur de séparation des voix et de l’accompagnement UVR5 par PyMSS, avec possibilité d’interrompre la séparation pendant l’inférence (un meilleur algorithme de séparation vocale peut améliorer considérablement la qualité de l’inférence).
 - Optimisation du chargement et du rééchantillonnage de l’audio d’entrée afin d’utiliser le GPU lorsque cela est possible, pour améliorer l’efficacité de l’inférence et réduire l’utilisation du processeur.
